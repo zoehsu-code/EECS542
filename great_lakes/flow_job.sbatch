@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+#SBATCH --job-name=eecs542-flow
+#SBATCH --partition=gpu
+#SBATCH --gres=gpu:1
+#SBATCH --cpus-per-task=4
+#SBATCH --mem=32G
+#SBATCH --time=08:00:00
+set -eo pipefail
+project="$1"; method="$2"; checkout="$3"; env="$4"; data="$5"; root="$6"
+iterations="$7"; warmup="$8"; split="$9"; shape="${10}"; source_data="${11}"
+source "$env"
+set -u
+export PYTHONUNBUFFERED=1
+cd "$project"
+options=()
+case "$method" in
+    teacher) train_method=m3 ;;
+    m3|m4)
+        train_method="$method"
+        options+=(--base-run "$root/teacher")
+        if [[ "$method" == m4 ]]; then options+=(--fm-weight "${FM_WEIGHT:-0.01}"); fi ;;
+    m2)
+        train_method=m2
+        if [[ -n "${RM_CONFIG:-}" ]]; then options+=(--rm-config "$RM_CONFIG"); fi ;;
+    m1) train_method=m1 ;;
+    *) echo "Unknown stage: $method" >&2; exit 2 ;;
+esac
+if [[ "$method" == teacher ]]; then
+    options+=(--width "${ODE_WIDTH:-64}" --intervals "${ODE_INTERVALS:-8}")
+fi
+trap 'echo "Stage failed: $method ($root)" >&2' ERR
+python flow_matched/train.py "$train_method" "$checkout" "$data" "$root/$method" \
+    --iterations "$iterations" --warmup "$warmup" "${options[@]}"
+if [[ "$method" == teacher ]]; then exit 0; fi
+if [[ -n "$shape" ]]; then
+    python flow_matched/dycheck.py export "$checkout" "$source_data" "$data" "$root/$method" \
+        "$root/$method/results" --iteration "$iterations"
+    (
+        cd "$shape"
+        PYTHONPATH="$shape${PYTHONPATH:+:$PYTHONPATH}" python scripts/evaluate_iphone.py \
+            --data_dir "$source_data" --result_dir "$root/$method" --seq_names "$(basename "$source_data")"
+    ) | tee "$root/$method/metrics.txt"
+else
+    python flow_matched/predict.py "$checkout" "$data" "$root/$method" "$root/$method/prediction" \
+        --iteration "$iterations" --split "$split" --diagnostics
+    python flow_matched/evaluate.py "$checkout" "$data" "$root/$method/prediction" "$root/$method/evaluation"
+fi

@@ -1,0 +1,204 @@
+"""Train M1, official M2, or the shared-M3 / controlled M3-M4 branches."""
+import argparse
+import os
+from pathlib import Path
+import random
+import shutil
+import sys
+import time
+
+from common import D3G_PIN, activate, dump, install_calibrated_cameras, read, revision
+
+
+def replace_once(code, old, new):
+    if code.count(old) != 1:
+        raise RuntimeError(f"Unsupported upstream training API: {old!r}")
+    return code.replace(old, new)
+
+
+def controlled_source(code):
+    changes = [
+        ("    scene = Scene(dataset, gaussians)", 
+         "    scene = Scene(dataset, gaussians, load_iteration=experiment.load_iteration, shuffle=False)"),
+        ("    gaussians.training_setup(opt)", 
+         "    gaussians.training_setup(opt)\n    experiment.restore(dataset, gaussians, deform, scene)"),
+        ("    for iteration in range(1, opt.iterations + 1):",
+         "    for iteration in range(experiment.start + 1, opt.iterations + 1):"),
+        ("        loss.backward()",
+         "        loss = experiment.loss(loss, gaussians, deform)\n        loss.backward()"),
+        ("""            if iteration in saving_iterations:
+                print("\\n[ITER {}] Saving Gaussians".format(iteration))
+                scene.save(iteration)
+                deform.save_weights(args.model_path, iteration)
+
+""", ""),
+        ("            if iteration < opt.iterations:\n                gaussians.optimizer.step()",
+         "            if iteration <= opt.iterations:\n                gaussians.optimizer.step()"),
+        ("                deform.update_learning_rate(iteration)",
+         "                deform.update_learning_rate(iteration)\n"
+         "            if iteration in saving_iterations:\n"
+         "                experiment.save(dataset, gaussians, deform, scene, iteration)"),
+    ]
+    for old, new in changes:
+        code = replace_once(code, old, new)
+    return code
+
+
+class Experiment:
+    def __init__(self, args):
+        import torch
+        self.args = args
+        self.start = 0
+        self.load_iteration = None
+        self.generator = torch.Generator(device="cuda").manual_seed(args.seed + 313)
+        self.teacher = None
+        if args.base_run:
+            self.start = read(args.base_run / "checkpoint.json")["iteration"]
+            self.load_iteration = self.start
+            if self.start >= args.iterations:
+                raise ValueError("Final iteration must exceed the common checkpoint iteration.")
+            target = args.output / "point_cloud" / f"iteration_{self.start}"
+            shutil.copytree(args.base_run / "point_cloud" / target.name, target)
+
+    def restore(self, dataset, cloud, deform, scene):
+        import torch
+        times = sorted({float(camera.fid.item()) for camera in scene.getTrainCameras()})
+        if not times or times[0] < 0 or times[-1] > 1:
+            raise ValueError("Expected normalized physical timestamps within [0,1].")
+        self.times = times
+        if not self.args.base_run:
+            return
+        base = self.args.base_run
+        deform.load_weights(str(base), self.start)
+        state = torch.load(base / "optimizer.pth", map_location="cpu")
+        cloud.optimizer.load_state_dict(state["cloud"])
+        deform.optimizer.load_state_dict(state["deform"])
+        cloud.active_sh_degree = state["sh_degree"]
+        if self.args.method == "m4":
+            from copy import deepcopy
+            self.teacher = deepcopy(deform.deform.velocity).eval().requires_grad_(False)
+            self.teacher_xyz = cloud.get_xyz.detach().clone()
+            if len(times) < 2:
+                raise ValueError("Local FM requires at least two distinct training timestamps.")
+
+    def loss(self, reconstruction, cloud, deform):
+        if self.teacher is None:
+            return reconstruction
+        import torch
+        from model import integrate, local_fm_loss
+        config = self.args.ode_config
+        k = int(torch.randint(len(self.times) - 1, (), device="cuda", generator=self.generator))
+        a, b = self.times[k:k + 2]
+        ids = torch.randint(len(self.teacher_xyz), (self.args.fm_samples,), device="cuda",
+                            generator=self.generator)
+        with torch.no_grad():
+            reference = self.teacher_xyz[ids]
+            x_a = integrate(self.teacher, reference, config["t0"], a, config["intervals"])
+            x_b = integrate(self.teacher, reference, config["t0"], b, config["intervals"])
+            alpha = torch.rand((len(ids), 1), device="cuda", generator=self.generator)
+        fm = local_fm_loss(deform.deform.velocity, x_a, x_b, a, b, alpha)
+        self.last_fm = float(fm.detach())
+        return reconstruction + self.args.fm_weight * fm
+
+    def save(self, dataset, cloud, deform, scene, iteration):
+        import torch
+        scene.save(iteration)
+        deform.save_weights(dataset.model_path, iteration)
+        torch.save({"cloud": cloud.optimizer.state_dict(), "deform": deform.optimizer.state_dict(),
+                    "sh_degree": cloud.active_sh_degree}, self.args.output / "optimizer.pth")
+        dump(self.args.output / "checkpoint.json",
+             {"iteration": iteration, "active_sh_degree": cloud.active_sh_degree,
+              "last_fm_loss": getattr(self, "last_fm", None)})
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("method", choices=["m1", "m2", "m3", "m4"])
+    parser.add_argument("checkout", type=lambda x: Path(x).resolve())
+    parser.add_argument("dataset", type=lambda x: Path(x).resolve())
+    parser.add_argument("output", type=lambda x: Path(x).resolve())
+    parser.add_argument("--iterations", type=int, required=True)
+    parser.add_argument("--warmup", type=int, default=3000)
+    parser.add_argument("--densify-until", type=int)
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--base-run", type=lambda x: Path(x).resolve())
+    parser.add_argument("--width", type=int, default=64)
+    parser.add_argument("--intervals", type=int, default=8)
+    parser.add_argument("--fm-weight", type=float, default=0.01)
+    parser.add_argument("--fm-samples", type=int, default=2048)
+    parser.add_argument("--rm-config", type=lambda x: Path(x).resolve())
+    args = parser.parse_args()
+    if not 0 <= args.warmup < args.iterations or min(args.width, args.intervals, args.fm_samples) < 1:
+        parser.error("Require 0 <= warmup < iterations and positive width, intervals and FM sample count.")
+    if args.method == "m4" and (args.base_run is None or args.fm_weight <= 0):
+        parser.error("M4 requires a common M3 --base-run and positive FM weight.")
+    if args.base_run and args.method not in ("m3", "m4"):
+        parser.error("Only the controlled ODE branches accept --base-run.")
+
+    source_revision = revision(args.checkout)
+    if args.method != "m2" and source_revision != D3G_PIN:
+        parser.error(f"Expected D3G {D3G_PIN}, got {source_revision}.")
+    if args.output.exists() and any(args.output.iterdir()):
+        parser.error("Use a fresh run directory.")
+    import numpy as np
+    import torch
+    if not torch.cuda.is_available():
+        parser.error("Training requires CUDA and the compiled upstream extensions.")
+    config = {"width": args.width, "intervals": args.intervals, "t0": 0.0}
+    if args.base_run:
+        config = read(args.base_run / "ode.json")
+        metadata = read(args.base_run / "run.json")
+        if metadata["method"] != "m3" or metadata["base_run"] is not None:
+            parser.error("--base-run must be an original M3 teacher run.")
+        expected = {"dataset": str(args.dataset), "warmup": args.warmup, "seed": args.seed}
+        for key, value in expected.items():
+            if metadata[key] != value:
+                parser.error(f"Branch {key} must match its base checkpoint.")
+    args.ode_config = config
+    args.output.mkdir(parents=True, exist_ok=True)
+    dump(args.output / "run.json", {**{k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()},
+                                   "checkout_revision": source_revision})
+    activate(args.checkout)
+    install_calibrated_cameras(args.dataset)
+    import scene
+    from utils import general_utils
+    original_safe_state = general_utils.safe_state
+
+    def seed_state(quiet):
+        original_safe_state(quiet)
+        random.seed(args.seed)
+        np.random.seed(args.seed)
+        torch.manual_seed(args.seed)
+
+    general_utils.safe_state = seed_state
+    script = args.checkout / "train.py"
+    source = script.read_text()
+    globals_ = {"__name__": "__main__", "__file__": str(script)}
+    extra = []
+    if args.method in ("m3", "m4"):
+        from model import ode_deformer
+        dump(args.output / "ode.json", config)
+        scene.DeformModel = ode_deformer(scene.DeformModel, config)
+        source = controlled_source(source)
+        globals_["experiment"] = Experiment(args)
+        extra += ["--densify_until_iter", str(0 if args.base_run else
+                  (args.densify_until if args.densify_until is not None else args.iterations))]
+    if args.method == "m2":
+        config_file = args.rm_config or args.checkout / "rematching" / "arguments.conf"
+        shutil.copyfile(config_file, args.output / "rematching.conf")
+        source = replace_once(source, '"./rematching/arguments.conf"', repr(str(args.output / "rematching.conf")))
+    os.chdir(args.checkout)
+    sys.argv = [str(script), "-s", str(args.dataset), "-m", str(args.output), "--eval",
+                "--is_blender", "-r", "1", "--iterations", str(args.iterations),
+                "--warm_up", str(args.warmup), "--save_iterations", str(args.iterations),
+                "--test_iterations", "-1", *extra]
+    started = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats()
+    exec(compile(source, str(script), "exec"), globals_)
+    torch.cuda.synchronize()
+    dump(args.output / "runtime.json", {"training_seconds": time.perf_counter() - started,
+                                        "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated()})
+
+
+if __name__ == "__main__":
+    main()

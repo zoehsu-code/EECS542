@@ -1,0 +1,118 @@
+"""Score held-out RGB and fixed-identity 3D tracks."""
+import argparse
+import csv
+import math
+from pathlib import Path
+
+from common import dump, read
+
+
+def evaluate_tracks(dataset, prediction, expected_split, frames):
+    metadata = read(dataset / "landmarks.json")
+    landmarks = {Path(row["file_path"]).stem: row for row in metadata}
+    ids = prediction["ids"]
+    if not ids or len(set(ids)) != len(ids):
+        raise ValueError("Expected unique fixed track IDs.")
+    if [track["name"] for track in prediction["tracks"]] != [f["name"] for f in frames]:
+        raise ValueError("Track predictions do not match the frame manifest.")
+    errors = []
+
+    def distances(name, xyz, split, time=None):
+        row = landmarks[name]
+        if row["split"] != split or (time is not None and not math.isclose(row["time"], time, abs_tol=1e-6)):
+            raise ValueError(f"Mismatched split or timestamp for {name}.")
+        points = {p["id"]: p for p in row["points"]}
+        if len(xyz) != len(ids):
+            raise ValueError(f"Incomplete predictions for {name}.")
+        for key, position in zip(ids, xyz):
+            if len(position) != 3 or not all(math.isfinite(v) for v in position):
+                raise ValueError(f"Invalid 3D prediction for {name}/{key}.")
+            point = points[key]
+            if point["visible"]:
+                yield (name, row["time"], key, *position, *point["xyz"], math.dist(position, point["xyz"]))
+
+    for track in prediction["tracks"]:
+        errors.extend(distances(track["name"], track["xyz"], expected_split, track["time"]))
+    initial = list(distances(prediction["reference"], prediction["reference_xyz"], "train"))
+    if not errors or not initial:
+        raise ValueError("No valid held-out tracks or reference bindings.")
+    return {"3d_epe": sum(row[-1] for row in errors) / len(errors),
+            "valid_point_times": len(errors),
+            "reference_binding_epe": sum(row[-1] for row in initial) / len(initial)}, errors
+
+
+def evaluate_images(checkout, prediction, frames, device):
+    import sys
+    import lpips
+    import numpy as np
+    from PIL import Image
+    import torch
+    sys.path.insert(0, str(checkout))
+    from utils.loss_utils import ssim
+
+    def load(path):
+        with Image.open(path) as image:
+            return torch.from_numpy(np.array(image.convert("RGB"), dtype=np.float32)).permute(2, 0, 1)[None].to(device) / 255
+
+    model = lpips.LPIPS(net="vgg").to(device).eval()
+    rows = []
+    with torch.no_grad():
+        for frame in frames:
+            name = frame["filename"]
+            rendered = load(prediction / "rgb" / name)
+            truth = load(prediction / "gt" / name)
+            if rendered.shape != truth.shape:
+                raise ValueError(f"Mismatched image shapes for {name}.")
+            mse = (rendered - truth).square().mean().item()
+            # Match the released baseline's VGG LPIPS invocation on [0,1].
+            rows.append((frame["name"], frame["time"], -10 * math.log10(mse) if mse else math.inf,
+                         ssim(rendered, truth).item(), model(rendered, truth).item()))
+    return rows
+
+
+def write_csv(path, header, rows):
+    with path.open("w", newline="") as file:
+        writer = csv.writer(file)
+        writer.writerow(header)
+        writer.writerows(rows)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("checkout", "dataset", "prediction", "output"):
+        parser.add_argument(name, type=lambda p: Path(p).resolve())
+    parser.add_argument("--device", default="cuda")
+    args = parser.parse_args()
+    manifest = read(args.prediction / "frames.json")
+    frames = manifest["frames"]
+    if not frames or len({f["filename"] for f in frames}) != len(frames):
+        raise ValueError("Empty or duplicate prediction manifest.")
+    metadata = read(args.dataset / f"transforms_{manifest['split']}.json")["frames"]
+    from math import isclose
+    expected = sorted((Path(f["file_path"]).stem, f["time"]) for f in metadata)
+    actual = sorted((f["name"], f["time"]) for f in frames)
+    if len(expected) != len(actual) or any(a != b or not isclose(t, u, abs_tol=1e-6)
+                                           for (a, t), (b, u) in zip(expected, actual)):
+        raise ValueError("Prediction does not cover the designated dataset split.")
+    rows = evaluate_images(args.checkout, args.prediction, frames, args.device)
+    metrics = {"split": manifest["split"], "frames": len(rows), "iteration": manifest["iteration"]}
+    for index, name in enumerate(("psnr_db", "ssim", "lpips_vgg"), start=2):
+        value = sum(row[index] for row in rows) / len(rows)
+        metrics[name] = "Infinity" if value == math.inf else value
+    args.output.mkdir(parents=True, exist_ok=False)
+    write_csv(args.output / "image_metrics.csv", ["frame", "time", "PSNR", "SSIM", "LPIPS"], rows)
+    tracks = args.prediction / "tracks.json"
+    if tracks.exists():
+        motion, track_rows = evaluate_tracks(args.dataset, read(tracks), manifest["split"], frames)
+        metrics.update(motion)
+        write_csv(args.output / "tracks.csv", ["frame", "time", "id", "pred_x", "pred_y", "pred_z",
+                   "gt_x", "gt_y", "gt_z", "3d_epe"], track_rows)
+    diagnostics = args.prediction / "diagnostics.json"
+    if diagnostics.exists():
+        metrics["diagnostics"] = read(diagnostics)
+    dump(args.output / "metrics.json", metrics)
+    print(metrics)
+
+
+if __name__ == "__main__":
+    main()

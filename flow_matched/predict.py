@@ -1,0 +1,124 @@
+"""Render paired RGB images and export fixed-query 3D tracks."""
+import argparse
+import math
+from pathlib import Path
+
+from common import dump, open_model, read
+
+
+def sample_pixels(image, xy):
+    import torch.nn.functional as F
+    height, width = image.shape[-2:]
+    grid = 2 * xy / xy.new_tensor([width - 1, height - 1]) - 1
+    return F.grid_sample(image[None], grid[None, None], align_corners=True)[0, :, 0].T
+
+
+def attributes(camera, cloud, pipe, bg, offsets, colors):
+    from gaussian_renderer import render
+    return render(camera, cloud, pipe, bg, *offsets, override_color=colors.contiguous())["render"]
+
+
+def pose(deform, cloud, t):
+    xyz = cloud.get_xyz
+    return deform.step(xyz.detach(), xyz.new_full((len(xyz), 1), t))
+
+
+def sphere_tracks(dataset, output, scene, cloud, deform, pipe, bg, frames):
+    import torch
+    landmarks = read(dataset / "landmarks.json")
+    refs = {Path(r["file_path"]).stem: r for r in landmarks if r["split"] == "train"}
+    reference = min((cam for cam in scene.getTrainCameras() if cam.image_name in refs),
+                    key=lambda cam: (abs(cam.fid.item() - 0.5), cam.image_name))
+    row = refs[reference.image_name]
+    points = [point for point in row["points"] if point["visible"]]
+    if not points:
+        raise ValueError("No visible reference landmarks.")
+    xyz = cloud.get_xyz
+    # Synthetic xy uses image corners as the origin. grid_sample uses pixel centers.
+    xy = xyz.new_tensor([point["xy"] for point in points]) - 0.5
+    offsets = pose(deform, cloud, reference.fid.item())
+    alpha = sample_pixels(attributes(reference, cloud, pipe, bg, offsets, torch.ones_like(xyz)), xy)[:, :1]
+    if (alpha <= 1e-6).any():
+        raise ValueError("A reference query does not intersect the model; 3D EPE is undefined.")
+
+    def query(centers):
+        return (sample_pixels(attributes(reference, cloud, pipe, bg, offsets, centers), xy) / alpha).tolist()
+
+    tracked = [{"name": frame["name"], "time": frame["time"],
+                "xyz": query(xyz + pose(deform, cloud, frame["time"])[0])} for frame in frames]
+    dump(output / "tracks.json", {"reference": reference.image_name,
+                                   "ids": [point["id"] for point in points],
+                                   "reference_xyz": query(xyz + offsets[0]), "tracks": tracked})
+
+
+def straightness(scene, cloud, deform):
+    import torch
+    times = sorted({float(cam.fid.item()) for cam in scene.getTrainCameras()})
+    xyz = cloud.get_xyz
+    generator = torch.Generator(device="cuda").manual_seed(542)
+    ids = torch.randperm(len(xyz), generator=generator, device="cuda")[:256]
+    state = xyz[ids]
+    ratios = []
+    small = 0
+    # Sample actual model rollouts, including both endpoints, on a fixed grid.
+    for a, b in zip(times, times[1:]):
+        count = max(8, math.ceil((b - a) * 32))
+        times_to_sample = [a + (b - a) * j / count for j in range(count)] + [b]
+        path = torch.stack([deform.positions(state, stamp) for stamp in times_to_sample])
+        lengths = (path[1:] - path[:-1]).norm(dim=-1).sum(dim=0)
+        chord = (path[-1] - path[0]).norm(dim=-1)
+        keep = chord > 1e-5
+        small += int((~keep).sum())
+        ratios.extend((lengths[keep] / chord[keep]).tolist())
+    return {"mean_path_length_ratio": sum(ratios) / len(ratios) if ratios else None,
+            "valid_intervals": len(ratios), "near_zero_chord_intervals": small,
+            "gaussians": len(ids), "chord_threshold": 1e-5}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("checkout", "dataset", "run", "output"):
+        parser.add_argument(name, type=lambda p: Path(p).resolve())
+    parser.add_argument("--iteration", type=int, required=True)
+    parser.add_argument("--split", choices=["test", "val"], default="test")
+    parser.add_argument("--diagnostics", action="store_true")
+    args = parser.parse_args()
+    from torchvision.utils import save_image
+    import torch
+    with torch.no_grad():
+        scene, cloud, deform, pipe, bg = open_model(args.checkout, args.dataset, args.run, args.iteration)
+        from gaussian_renderer import render
+        target = args.output
+        target.mkdir(parents=True, exist_ok=False)
+        (target / "rgb").mkdir()
+        (target / "gt").mkdir()
+        if args.split == "val":
+            from arguments import ModelParams
+            from scene.dataset_readers import readCamerasFromTransforms
+            from utils.camera_utils import cameraList_from_camInfos
+            config_parser = argparse.ArgumentParser()
+            model = ModelParams(config_parser)
+            config = model.extract(config_parser.parse_args(["-r", "1"]))
+            cams = cameraList_from_camInfos(
+                readCamerasFromTransforms(str(args.dataset), "transforms_val.json", False), 1.0, config)
+        else:
+            cams = scene.getTestCameras()
+        if not cams:
+            raise ValueError("No evaluation cameras.")
+        manifest = []
+        for i, camera in enumerate(cams):
+            t = float(camera.fid.item())
+            rgb = render(camera, cloud, pipe, bg, *pose(deform, cloud, t))["render"]
+            filename = f"{i:05d}.png"
+            save_image(rgb, target / "rgb" / filename)
+            save_image(camera.original_image[:3], target / "gt" / filename)
+            manifest.append({"name": camera.image_name, "time": t, "filename": filename})
+        dump(target / "frames.json", {"split": args.split, "iteration": args.iteration, "frames": manifest})
+        if (args.dataset / "landmarks.json").is_file():
+            sphere_tracks(args.dataset, target, scene, cloud, deform, pipe, bg, manifest)
+        if args.diagnostics and hasattr(deform, "positions"):
+            dump(target / "diagnostics.json", straightness(scene, cloud, deform))
+
+
+if __name__ == "__main__":
+    main()
