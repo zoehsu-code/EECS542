@@ -29,7 +29,7 @@ def evaluate_tracks(dataset, prediction, expected_split, frames):
                 raise ValueError(f"Invalid 3D prediction for {name}/{key}.")
             point = points[key]
             if point["visible"]:
-                yield (name, row["time"], key, *position, *point["xyz"], math.dist(position, point["xyz"]))
+                yield (name, row["time"], key, *position, *point["xyz"], math.sqrt(sum((a - b) ** 2 for a, b in zip(position, point["xyz"]))))
 
     for track in prediction["tracks"]:
         errors.extend(distances(track["name"], track["xyz"], expected_split, track["time"]))

@@ -5,6 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "flow_matched"))
@@ -118,6 +119,15 @@ class MotionTests(unittest.TestCase):
                       for i, t in enumerate(times) if i]
             pred = {"ids": ["p"], "reference": "r0", "reference_xyz": [[offset, 0, 0]], "tracks": tracks}
             return evaluate_tracks(data, pred, "test", tracks)[0]
+
+    def test_motion_scoring_without_python38_math_dist(self):
+        # Python 3.7 does not expose math.dist; no scoring path may require it.
+        with mock.patch.object(math, "dist", create=True,
+                               side_effect=AssertionError("math.dist is unavailable on Python 3.7")):
+            result = self.score(offset=2)
+        self.assertEqual(result["3d_epe"], 2)
+        self.assertEqual(result["trajectory_rmse"], 2)
+        self.assertAlmostEqual(result["displacement_3d_epe"], 0)
 
     def test_perfect_trajectory(self):
         result = self.score()
