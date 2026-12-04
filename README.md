@@ -62,9 +62,36 @@ IDs. Jobs use the `gpu` partition with a two-hour limit each, overriding the old
 eight-hour directive in the underlying batch script. Pilot runtime remains to be
 measured; a job reaching its limit will stop. Do not treat submission as completion.
 
+## Existing Great Lakes environments
+
+The Python 3.7.16 / PyTorch 1.13.1+cu116 environments reported for this setup
+can be checked before considering an upgrade. The code uses checkpoint APIs
+already present in PyTorch 1.13.1. Core tests passed locally with PyTorch 1.13.1
+on Python 3.9, and source syntax was checked against Python 3.7. Actual Python
+3.7 execution and CUDA extensions still require the remote preflight; they have
+not been verified locally.
+
+The supplied activation scripts reuse `deformable_gaussian_env` for D3G and
+`rematching` for official M2, loading CUDA 11.6.2 and the known Great Lakes Conda
+installation. They derive the Torch library directory from the active Python
+version. From the cloned repository root, use:
+
+```bash
+export D3G_CHECKOUT=/home/xvming/Deformable-3D-Gaussians-sphere
+export RM_CHECKOUT=/home/xvming/ReMatchingDynamicReconstructionFlow
+export ENV_SCRIPT="$PWD/great_lakes/d3g_env.sh"
+export RM_ENV_SCRIPT="$PWD/great_lakes/rematching_env.sh"
+bash submit_eecs542.sh smoke
+```
+
+These existing environments must contain compatible torchvision, NumPy, Pillow
+(with `Image.Resampling`, version 9.1+), LPIPS and upstream dependencies. The
+launcher does not upgrade or rebuild them. The existing GPU preflight checks
+imports and CUDA before submitting the training stages.
+
 ## Great Lakes
 
-Use a CUDA environment with PyTorch 2.x, torchvision, NumPy, Pillow, LPIPS, upstream D3G Python dependencies and its compiled rasterizer and nearest-neighbor extensions. The official M2 checkout also requires its upstream dependencies including PyHOCON. Use `RM_ENV_SCRIPT` if that checkout uses a separate tested environment. LPIPS VGG weights must be cached or downloadable on the compute nodes. Configure the Slurm partition, memory and walltime in `great_lakes/flow_job.sbatch` for your allocation.
+Use a CUDA environment with PyTorch 1.13.1 or newer, torchvision, NumPy, Pillow, LPIPS, upstream D3G Python dependencies and its compiled rasterizer and nearest-neighbor extensions. The official M2 checkout also requires its upstream dependencies including PyHOCON. Use `RM_ENV_SCRIPT` if that checkout uses a separate tested environment. LPIPS VGG weights must be cached or downloadable on the compute nodes. Configure the Slurm partition, memory and walltime in `great_lakes/flow_job.sbatch` for your allocation.
 
 ```bash
 git clone --recursive https://github.com/ingra14m/Deformable-3D-Gaussians.git "$D3G_CHECKOUT"
