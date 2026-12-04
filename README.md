@@ -301,3 +301,31 @@ upstream save/update behavior (including saving before the final optimizer step)
 ODE checkpoints are saved after their update. Iteration labels therefore should
 not be interpreted as an exact equality of optimizer-step counts across baselines
 and ODE models.
+
+
+## Repair an incompatible installed rasterizer
+
+If preflight reports `forward() got an unexpected keyword argument
+'means2D_densify'`, the installed `diff_gaussian_rasterization` package does not
+match the renderer. Both inspected upstream repositories pin rasterizer commit
+`d595eacabe86334988cd4273e0aaa07858b5ad2e`, whose interface includes that argument.
+After pulling the latest branch, use:
+
+```bash
+bash great_lakes/build_rasterizers.sh
+# After the build job and both GPU checks succeed:
+bash submit_eecs542.sh smoke
+```
+
+The repair script checks the upstream gitlink pins, downloads their exact
+rasterizer source plus GLM submodule on the login node, then requests an A40 job
+to compile separately in the existing D3G and ReMatching environments. It uses
+`pip --target` with no dependency installation; existing Conda packages and
+upstream checkouts are not changed. Fresh overlays live under
+`$SCRATCH/eecs542/extensions/build_XXXXXXXX/`. CUDA targets are 7.0, 8.0 and 8.6.
+Each overlay is activated through a small config file only after its GPU checks
+pass. The supplied environment scripts load those configs automatically in
+future jobs. Do not remove the overlay directory while it is in use. Build
+logs are `$SCRATCH/eecs542/logs/build-rasterizers-JOBID.log`. Actual remote
+compilation and successful GPU validation are still required; syntax checks
+alone cannot establish that a build works.

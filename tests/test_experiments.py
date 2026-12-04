@@ -215,6 +215,23 @@ class DatasetTests(unittest.TestCase):
                 self.assertTrue(all(len(point["xyz"]) == 3 for row in truth for point in row["points"]))
 
 
+class RasterizerInterfaceTests(unittest.TestCase):
+    def test_rejects_installed_package_without_densification_gradient_input(self):
+        from check_cuda import require_rasterizer_interface
+        class OldRasterizer:
+            def forward(self, means3D, means2D, opacities):
+                pass
+        with self.assertRaisesRegex(RuntimeError, 'means2D_densify'):
+            require_rasterizer_interface(SimpleNamespace(GaussianRasterizer=OldRasterizer))
+
+    def test_accepts_pinned_rasterizer_interface(self):
+        from check_cuda import require_rasterizer_interface
+        class PinnedRasterizer:
+            def forward(self, means3D, means2D, means2D_densify, opacities):
+                pass
+        require_rasterizer_interface(SimpleNamespace(GaussianRasterizer=PinnedRasterizer))
+
+
 class AdapterTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('D3G_CHECKOUT'), 'set D3G_CHECKOUT to validate pinned upstream adapter')
     def test_pinned_training_source(self):

@@ -7,6 +7,16 @@ from types import SimpleNamespace
 from train import controlled_source, replace_once
 
 
+def require_rasterizer_interface(module):
+    import inspect
+    parameters = inspect.signature(module.GaussianRasterizer.forward).parameters
+    if 'means2D_densify' not in parameters:
+        raise RuntimeError(
+            'Installed rasterizer does not accept means2D_densify: ' +
+            str(getattr(module, '__file__', 'unknown path')) +
+            '. Run bash great_lakes/build_rasterizers.sh to build the pinned isolated overlays.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkout', type=lambda p: Path(p).resolve())
@@ -16,6 +26,9 @@ def main():
     import torch
     import torchvision
     import lpips
+    import diff_gaussian_rasterization
+    print('Rasterizer package:', diff_gaussian_rasterization.__file__, flush=True)
+    require_rasterizer_interface(diff_gaussian_rasterization)
     from simple_knn._C import distCUDA2
     from gaussian_renderer import render
     from scene import GaussianModel, DeformModel
