@@ -14,7 +14,9 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
     fields = ["run", "scene", "motion", "frequency", "method", "split", "frames", "psnr_db",
-              "ssim", "lpips_vgg", "3d_epe", "reference_binding_epe", "mean_path_length_ratio",
+              "ssim", "lpips_vgg", "3d_epe", "displacement_3d_epe", "trajectory_rmse", "velocity_rmse",
+              "mean_nfe", "mean_inference_seconds", "mean_deformation_seconds", "integration_rmse",
+              "reference_convergence_rmse", "reference_binding_epe", "mean_path_length_ratio",
               "training_seconds", "peak_cuda_allocated_bytes"]
     rows = []
     for root in args.runs:
@@ -30,7 +32,7 @@ def main():
             runtime = read(run / "runtime.json") if (run / "runtime.json").is_file() else {}
             rows.append({"run": root.name, "scene": (root / "data").name if motion else root.name,
                          "method": method, **motion, **values, **values.get("diagnostics", {}),
-                         **runtime, "frames": values["frames"]})
+                         **runtime, **values.get("efficiency", {}), "frames": values["frames"]})
     if not rows:
         raise ValueError("No completed image/track evaluations in the supplied run directories.")
     with (args.output / "metrics.csv").open("w", newline="") as file:

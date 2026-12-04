@@ -1,4 +1,10 @@
-# EECS 542 | Spotted-sphere drift experiment
+# EECS 542 | Dynamic reconstruction experiments
+
+The current four-method experiment is documented in [Neural ODE and Local FM](flow_matched/README.md): preserved D3G and official ReMatching, matched ODE branches, held-out motion/reconstruction metrics, and measured solver-budget sweeps. CPU regression tests are in `tests/`. GPU experiments have not been run here.
+
+The original PACT experiment is preserved below for reference. Its simplified rigid prior is distinct from the official M2 ReMatching run.
+
+## Original spotted-sphere drift experiment
 
 | Array task | Group | Loss after the common warm-up |
 |---|---|---|
