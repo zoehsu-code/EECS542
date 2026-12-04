@@ -17,21 +17,43 @@ class VelocityField(nn.Module):
         nn.init.zeros_(self.network[-1].bias)
 
     def forward(self, xyz, time):
+        time = torch.as_tensor(time, device=xyz.device, dtype=xyz.dtype)
         return self.network(torch.cat((xyz, time.expand(len(xyz), 1)), dim=-1))
 
 
-def integrate(field, xyz, start, end, intervals, checkpoint_steps=False):
-    """Explicit midpoint on a fixed physical-time grid, with one partial final step."""
-    if not 0 <= start <= end <= 1 or intervals < 1:
-        raise ValueError("Timestamps must be ordered within [0, 1] and intervals positive.")
+def integrate(field, xyz, start, end, intervals, checkpoint_steps=False,
+              method="midpoint", exact_steps=False):
+    """Differentiable fixed-grid solver; exact_steps allocates steps per query.
+
+    Default retains the training grid (intervals per unit time). Evaluation can
+    request exactly N steps from start to end, independent of target time.
+    """
+    if (not 0 <= start <= end <= 1 or isinstance(intervals, bool)
+            or not isinstance(intervals, int) or intervals < 1):
+        raise ValueError("Ordered finite timestamps in [0,1] and positive integer steps required.")
+    if method not in ("euler", "midpoint", "rk4"):
+        raise ValueError("Unknown fixed-step solver.")
 
     def step(points, time, delta):
-        return points + delta * field(points + delta / 2 * field(points, time), time + delta / 2)
+        k1 = field(points, time)
+        if method == "euler":
+            return points + delta * k1
+        k2 = field(points + delta / 2 * k1, time + delta / 2)
+        if method == "midpoint":
+            return points + delta * k2
+        k3 = field(points + delta / 2 * k2, time + delta / 2)
+        k4 = field(points + delta * k3, time + delta)
+        return points + delta / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
 
+    if start == end:
+        return xyz
+    if exact_steps:
+        boundaries = [start + (end - start) * j / intervals for j in range(1, intervals)] + [end]
+    else:
+        boundaries = [j / intervals for j in range(math.floor(start * intervals) + 1,
+                      math.ceil(end * intervals)) if start < j / intervals < end] + [end]
     time = start
-    while time < end:
-        boundary = (math.floor(time * intervals + 1e-9) + 1) / intervals
-        next_time = min(end, boundary)
+    for next_time in boundaries:
         args = xyz, xyz.new_tensor(time), xyz.new_tensor(next_time - time)
         xyz = checkpoint(step, *args, use_reentrant=False) if checkpoint_steps else step(*args)
         time = next_time
@@ -40,10 +62,18 @@ def integrate(field, xyz, start, end, intervals, checkpoint_steps=False):
 
 def local_fm_loss(field, start, end, t_start, t_end, alpha):
     """Match the physical secant velocity at samples on a frozen teacher chord."""
+    if not 0 <= t_start < t_end <= 1:
+        raise ValueError("Local FM requires distinct ordered timestamps in [0,1].")
     delta = t_end - t_start
     points = torch.lerp(start.detach(), end.detach(), alpha)
     velocity = (end.detach() - start.detach()) / delta
     return (field(points, t_start + alpha * delta) - velocity).square().sum(dim=-1).mean()
+
+
+def frozen_teacher(field, xyz):
+    """Independent stage-one parameters and canonical identities; no GT inputs."""
+    from copy import deepcopy
+    return deepcopy(field).eval().requires_grad_(False), xyz.detach().clone()
 
 
 def ode_deformer(upstream, config):
@@ -53,11 +83,14 @@ def ode_deformer(upstream, config):
             if is_6dof:
                 raise ValueError("The physical-time model supports additive position offsets.")
             super().__init__(is_blender, is_6dof)
+            self.solver_config = dict(config)
             self.deform.add_module("velocity", VelocityField(config["width"]).cuda())
 
         def positions(self, xyz, time):
-            return integrate(self.deform.velocity, xyz, config["t0"], time,
-                             config["intervals"], torch.is_grad_enabled())
+            settings = self.solver_config
+            return integrate(self.deform.velocity, xyz, settings["t0"], time,
+                             settings["intervals"], torch.is_grad_enabled(),
+                             settings.get("method", "midpoint"), settings.get("exact_steps", False))
 
         def step(self, xyz, time_emb):
             time = float(time_emb[0, 0].item())

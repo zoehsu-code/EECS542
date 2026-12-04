@@ -45,7 +45,7 @@ python flow_matched/evaluate.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4/prediction" "$R
 python flow_matched/summarize.py "$RUN" --output "$RUN/tables" --plots
 ```
 
-M1/M2 can be started with the corresponding checkout and method in `train.py`. Baseline weights and Gaussian checkpoint iterations must match when predicting. Prediction stores paired images, an explicit frame manifest and, for the sphere, fixed-reference 3D tracks. Reference queries use source-frame alpha compositing of the target Gaussian centers, normalized by source opacity on the sphere. The reference binding error is reported separately. `evaluate.py` writes PSNR, SSIM, and VGG LPIPS, per-frame RGB scores, and sphere 3D EPE per point-time plus its mean. Local path length ratio is an ODE diagnostic computed on deterministic sampled Gaussian identities, with near-zero chords excluded and counted. Temporal Consistency remains an open evaluation item.
+M1/M2 can be started with the corresponding checkout and method in `train.py`. Baseline weights and Gaussian checkpoint iterations must match when predicting. Prediction stores paired images, an explicit frame manifest and, for the sphere, fixed-reference 3D tracks. Reference queries use source-frame alpha compositing of the target Gaussian centers, normalized by source opacity on the sphere. The reference binding error is reported separately. `evaluate.py` writes PSNR, SSIM, and VGG LPIPS, per-frame RGB scores, and sphere 3D EPE per point-time plus its mean. Local path length ratio is an ODE diagnostic computed on deterministic sampled Gaussian identities, with near-zero chords excluded and counted. Held-out trajectory RMSE and finite-difference velocity RMSE use the same fixed identities (definitions below).
 
 ### One DyCheck scene
 
@@ -54,3 +54,88 @@ Use a Shape of Motion checkout and one preprocessed iPhone scene containing offi
 ## Verification boundary
 
 CPU checks cover constant-field integration, secant targets, teacher detachment, gradients through reconstruction-side integration and Local FM, pixel lookup, and synthetic 3D EPE. This implementation needs an actual Great Lakes GPU run to validate the rasterizer path, peak memory, training convergence, and the iPhone evaluator. Run outputs are created by the jobs.
+
+
+## Step-budget evaluation and metric definitions
+
+The agreed experiment keeps M1 D3G, M2 official ReMatching, M3 Neural ODE, and
+M4 Neural ODE + Local FM. The legacy rigid-only ReMatching/PACT pipeline is
+retained unchanged, but is not a substitute for official M2. The training solver
+remains midpoint on a shared physical-time grid. Solver overrides are evaluation
+only and do not change checkpoint weights.
+
+```bash
+# Run once for each trained m3 and m4 branch, using separate fresh outputs.
+python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m3" "$RUN/m3/sweep" \
+  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/sweep" \
+  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+```
+
+`great_lakes/flow_job.sbatch` now performs these sweeps for M3/M4 on the standard
+RGB/landmark dataset path. Set `SOLVER_SWEEP=0` to omit it, or `EVAL_SOLVER=midpoint`
+(or `rk4`) to change the evaluation solver. `REFERENCE_STEPS` (default 512) and
+`TIMING_REPEATS` (default 3) control reference resolution and timing repeats.
+The official DyCheck adapter retains its separate evaluator; step sweeps on that
+path are not wired into Slurm. Arbitrary real scenes without metric 3D annotations
+cannot provide these GT motion scores.
+
+Each budget directory contains prediction images, fixed-ID tracks when available,
+`efficiency.json`, and image/track evaluation files. `budgets.csv` preserves every
+completed budget; failed commands stop the sweep without inventing rows. Fresh
+output directories prevent overwriting earlier results. `summarize.py` includes
+the new motion and efficiency fields for standard per-method evaluations.
+
+| Metric | Definition and scope |
+| --- | --- |
+| `3d_epe` | Mean Euclidean **position** error, retained for compatibility with existing outputs. Includes reference binding bias. |
+| `displacement_3d_epe` | Mean Euclidean error of displacement from the fixed training reference; only reference-visible identities are evaluated. |
+| `trajectory_rmse` | Square root of mean squared Euclidean position error over visible held-out point-times; an accuracy measure, not proof of smoothness. |
+| `velocity_rmse` | Root mean squared Euclidean error of secant velocities between consecutive held-out timestamps, divided by actual normalized time difference. Both endpoints must be visible; gaps are not bridged. Not instantaneous analytic velocity. |
+| `reference_binding_epe` | Position error at the fixed training reference, reported separately. |
+| PSNR / SSIM / `lpips_vgg` | Paired held-out RGB. Standard VGG LPIPS now uses `normalize=True` for RGB in [0,1]. Older flow scores used unnormalized input; rerun all four groups before comparison. Legacy baseline evaluator files remain unchanged. |
+| `mean_nfe` | Measured velocity-network forward calls per canonical-to-target query, averaged over frames/repeats. One call evaluates all Gaussian centers. Not a count of per-point calls. Null for M1/M2. |
+| `mean_deformation_seconds` | Wall time for deformation, with CUDA synchronization around each query. |
+| `mean_inference_seconds` | Deformation plus rendering wall time after warmup. Excludes loading, saving, tracking, reference computations and diagnostics; records device and per-repeat samples. |
+| `integration_rmse` | Euclidean position RMSE on deterministic Gaussian identities versus the **same learned field** integrated with dense RK4. No ground truth involved. |
+| `reference_convergence_rmse` | Difference between RK4 references at N and 2N steps; report it with integration error and increase N if it is material. It is a convergence diagnostic, not a certified error bound. |
+
+An exact budget means N steps per query from canonical time 0 to the requested
+time, including non-grid timestamps. NFE is N for Euler, 2N for midpoint, 4N for
+RK4, except zero-duration queries use zero calls. Default prediction without
+overrides preserves the training integration grid. Reference error uses up to
+256 evenly spaced canonical Gaussian identities, with N=512 and 2N=1024 by
+default. Missing motion annotations or valid velocity pairs produce missing/null
+values, never zero-error claims. All motion distances use the dataset coordinate
+units; velocity uses those units per normalized sequence time.
+
+M4 logs raw FM loss, reconstruction loss, weight, iteration and sampled training
+interval to `fm_loss.jsonl`. Its endpoints use a deep-copied, frozen M3 velocity
+field and a detached cloned canonical cloud, unaffected by student updates.
+The checkpoint optimizers and weights are shared by the controlled M3/M4
+branches; each branch then uses its own output directory. Ground truth is read
+only by prediction/evaluation, never by the FM objective.
+
+Compare motion and reconstruction at equal NFE, and the smallest measured NFE
+meeting a **predeclared** motion-error threshold. Do not infer improved efficiency
+from identical fixed-step NFE or lower integration error alone. Report all budgets,
+seeds, GT fidelity and reference-convergence diagnostics, including negative results.
+Choose settings on validation and reserve test for final reporting. Straightness
+is supplementary: making a path straighter does not establish true motion accuracy.
+
+## Reproducible CPU verification
+
+```bash
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
+python flow_matched/check.py
+# Also verifies that all guarded training patches apply to the pinned source:
+D3G_CHECKOUT=/path/to/pinned/D3G python -m unittest discover -s tests -v
+```
+
+These tests exercise actual solver execution/NFE at all six budgets, nonzero
+partial intervals, nonlinear-field convergence, gradients, frozen teacher
+isolation, physical secant targets, nonuniform timestamps, binding bias and
+visibility gaps. The optional upstream test compiles the patched pinned trainer.
+It does not execute CUDA training or rendering. No GPU quality, speedup, or FM
+improvement result has been produced by this implementation.

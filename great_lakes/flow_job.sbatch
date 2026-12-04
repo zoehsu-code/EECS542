@@ -45,3 +45,10 @@ else
         --iteration "$iterations" --split "$split" --diagnostics
     python flow_matched/evaluate.py "$checkout" "$data" "$root/$method/prediction" "$root/$method/evaluation"
 fi
+
+# Fixed budgets evaluate existing weights only; no retraining and no GT FM targets.
+if [[ ( "$method" == m3 || "$method" == m4 ) && -z "$shape" && "${SOLVER_SWEEP:-1}" == 1 ]]; then
+    python flow_matched/sweep.py "$checkout" "$data" "$root/$method" "$root/$method/sweep" \
+        --iteration "$iterations" --split "$split" --solver "${EVAL_SOLVER:-euler}" \
+        --reference-steps "${REFERENCE_STEPS:-512}" --timing-repeats "${TIMING_REPEATS:-3}"
+fi

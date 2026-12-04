@@ -75,9 +75,8 @@ class Experiment:
         deform.optimizer.load_state_dict(state["deform"])
         cloud.active_sh_degree = state["sh_degree"]
         if self.args.method == "m4":
-            from copy import deepcopy
-            self.teacher = deepcopy(deform.deform.velocity).eval().requires_grad_(False)
-            self.teacher_xyz = cloud.get_xyz.detach().clone()
+            from model import frozen_teacher
+            self.teacher, self.teacher_xyz = frozen_teacher(deform.deform.velocity, cloud.get_xyz)
             if len(times) < 2:
                 raise ValueError("Local FM requires at least two distinct training timestamps.")
 
@@ -98,6 +97,13 @@ class Experiment:
             alpha = torch.rand((len(ids), 1), device="cuda", generator=self.generator)
         fm = local_fm_loss(deform.deform.velocity, x_a, x_b, a, b, alpha)
         self.last_fm = float(fm.detach())
+        self.loss_calls = getattr(self, "loss_calls", 0) + 1
+        import json
+        with (self.args.output / "fm_loss.jsonl").open("a") as file:
+            file.write(json.dumps({"iteration": self.start + self.loss_calls,
+                                   "fm_loss": self.last_fm,
+                                   "reconstruction_loss": float(reconstruction.detach()),
+                                   "weight": self.args.fm_weight, "t_start": a, "t_end": b}) + "\n")
         return reconstruction + self.args.fm_weight * fm
 
     def save(self, dataset, cloud, deform, scene, iteration):
@@ -148,6 +154,8 @@ def main():
     if args.base_run:
         config = read(args.base_run / "ode.json")
         metadata = read(args.base_run / "run.json")
+        if metadata["checkout_revision"] != source_revision:
+            parser.error("Teacher and student must use the same upstream revision.")
         if metadata["method"] != "m3" or metadata["base_run"] is not None:
             parser.error("--base-run must be an original M3 teacher run.")
         expected = {"dataset": str(args.dataset), "warmup": args.warmup, "seed": args.seed}

@@ -82,12 +82,27 @@ def main():
     parser.add_argument("--iteration", type=int, required=True)
     parser.add_argument("--split", choices=["test", "val"], default="test")
     parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--solver", choices=["euler", "midpoint", "rk4"])
+    parser.add_argument("--steps", type=int, help="Exact steps per canonical-to-target query.")
+    parser.add_argument("--reference-steps", type=int, default=512)
+    parser.add_argument("--reference-samples", type=int, default=256)
+    parser.add_argument("--timing-repeats", type=int, default=3)
     args = parser.parse_args()
+    if (args.steps is None) != (args.solver is None):
+        parser.error("Supply --solver and --steps together.")
+    if min(args.steps if args.steps is not None else 1, args.reference_steps, args.reference_samples, args.timing_repeats) < 1:
+        parser.error("Step, sample and repeat counts must be positive.")
     from torchvision.utils import save_image
     import torch
     with torch.no_grad():
         scene, cloud, deform, pipe, bg = open_model(args.checkout, args.dataset, args.run, args.iteration)
         from gaussian_renderer import render
+        from efficiency import FieldCalls, integration_reference, timed_call
+        is_ode = hasattr(deform, "positions")
+        if args.steps is not None:
+            if not is_ode:
+                raise ValueError("Solver overrides require an ODE checkpoint.")
+            deform.solver_config.update(method=args.solver, intervals=args.steps, exact_steps=True)
         target = args.output
         target.mkdir(parents=True, exist_ok=False)
         (target / "rgb").mkdir()
@@ -106,14 +121,43 @@ def main():
         if not cams:
             raise ValueError("No evaluation cameras.")
         manifest = []
+        efficiency_rows = []
+        # Warm the actual deformation and renderer before collecting measurements.
+        warm = cams[0]
+        render(warm, cloud, pipe, bg, *pose(deform, cloud, float(warm.fid.item())))
         for i, camera in enumerate(cams):
             t = float(camera.fid.item())
-            rgb = render(camera, cloud, pipe, bg, *pose(deform, cloud, t))["render"]
+            measurements = []
+            for _ in range(args.timing_repeats):
+                counter = FieldCalls(deform.deform.velocity) if is_ode else None
+                try:
+                    offsets, deformation_seconds = timed_call(lambda: pose(deform, cloud, t), cloud.get_xyz.device)
+                finally:
+                    if counter is not None:
+                        counter.close()
+                rgb, render_seconds = timed_call(
+                    lambda: render(camera, cloud, pipe, bg, *offsets)["render"], cloud.get_xyz.device)
+                measurements.append({"nfe": counter.count if counter else None,
+                                     "deformation_seconds": deformation_seconds,
+                                     "inference_seconds": deformation_seconds + render_seconds})
+            efficiency_rows.append({"name": camera.image_name, "time": t, "repeats": measurements})
             filename = f"{i:05d}.png"
             save_image(rgb, target / "rgb" / filename)
             save_image(camera.original_image[:3], target / "gt" / filename)
             manifest.append({"name": camera.image_name, "time": t, "filename": filename})
         dump(target / "frames.json", {"split": args.split, "iteration": args.iteration, "frames": manifest})
+        all_measurements = [m for row in efficiency_rows for m in row["repeats"]]
+        efficiency = {"device": str(cloud.get_xyz.device), "timing_repeats": args.timing_repeats,
+                      "timing_scope": "deformation plus render; excludes file IO, tracks, references and warmup",
+                      "per_frame": efficiency_rows,
+                      "mean_inference_seconds": sum(m["inference_seconds"] for m in all_measurements) / len(all_measurements),
+                      "mean_deformation_seconds": sum(m["deformation_seconds"] for m in all_measurements) / len(all_measurements),
+                      "mean_nfe": sum(m["nfe"] for m in all_measurements) / len(all_measurements) if is_ode else None}
+        if is_ode:
+            efficiency["solver_config"] = dict(deform.solver_config)
+            efficiency.update(integration_reference(deform, cloud.get_xyz,
+                [f["time"] for f in manifest], args.reference_steps, args.reference_samples))
+        dump(target / "efficiency.json", efficiency)
         if (args.dataset / "landmarks.json").is_file():
             sphere_tracks(args.dataset, target, scene, cloud, deform, pipe, bg, manifest)
         if args.diagnostics and hasattr(deform, "positions"):
