@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=eecs542-flow
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
+#SBATCH --partition=spgpu
+#SBATCH --gres=gpu:a40:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-#SBATCH --time=08:00:00
+#SBATCH --time=03:00:00
 set -eo pipefail
 project="$1"; method="$2"; checkout="$3"; env="$4"; data="$5"; root="$6"
 iterations="$7"; warmup="$8"; split="$9"; shape="${10}"; source_data="${11}"

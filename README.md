@@ -35,7 +35,7 @@ Press Enter at the ReMatching environment prompt only if it shares the D3G envir
 It saves these paths in `$SCRATCH/eecs542/config/environments.sh`. It does not install
 or compile upstream dependencies. Missing code, an incorrect D3G revision or failed
 GPU preflight stops the submission. The preflight waits for a GPU allocation and
-checks CUDA, upstream imports, LPIPS weights and CPU regression tests.
+executes simple-knn and rasterizer forward/backward kernels, and checks LPIPS weights and CPU regression tests.
 
 After the smoke jobs finish successfully, launch the 5000/6000-iteration pilot:
 
@@ -58,8 +58,11 @@ The launcher creates fresh datasets, run directories, logs and immutable code
 snapshots under `$SCRATCH/eecs542/{data,runs,logs,code,config}`. It copies the cloned
 repository's current **committed** version into the snapshot; local uncommitted
 edits are not included. Submission output prints the exact run directory and job
-IDs. Jobs use the `gpu` partition with a two-hour limit each, overriding the older
-eight-hour directive in the underlying batch script. Pilot runtime remains to be
+IDs. Jobs use the `spgpu` partition and explicitly request `gpu:a40:1` for both
+preflight and training. Smoke jobs request 30 minutes each; pilot jobs request
+three hours each. `EECS542_PARTITION`, `EECS542_GRES` and `EECS542_WALLTIME`
+allow explicit overrides; the selected GPU must be supported by the compiled
+CUDA extensions in both environments. Pilot runtime remains to be
 measured; a job reaching its limit will stop. Do not treat submission as completion.
 
 ## Existing Great Lakes environments
@@ -86,8 +89,13 @@ bash submit_eecs542.sh smoke
 
 These existing environments must contain compatible torchvision, NumPy, Pillow
 (with `Image.Resampling`, version 9.1+), LPIPS and upstream dependencies. The
-launcher does not upgrade or rebuild them. The existing GPU preflight checks
-imports and CUDA before submitting the training stages.
+launcher does not upgrade or rebuild them. GPU preflight executes simple-knn
+and a 32-Gaussian rasterizer forward/backward pass in each environment before
+submitting training. Import success alone does not establish GPU compatibility.
+A `cudaErrorNoKernelImageForDevice` error means that a compiled extension cannot
+execute on the allocated GPU architecture. An A40 allocation may reuse the old
+builds; if it fails too, rebuild the extensions for the selected architecture in
+a separate environment. The new GPU preflight itself still needs remote execution.
 
 ## Great Lakes
 

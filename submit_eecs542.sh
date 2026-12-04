@@ -57,10 +57,14 @@ project="$(mktemp -d "$work/code/run_XXXXXXXX")"
 git clone --no-hardlinks --no-checkout "$source_repo" "$project"
 git -C "$project" checkout --detach "$source_commit"
 cd "$project"
-# Environment variables override the repository's older 8-hour SBATCH directive.
-# Great Lakes gpu currently has a 2-hour walltime limit per job.
-export SBATCH_PARTITION=gpu
-export SBATCH_TIMELIMIT=02:00:00
+# Keep preflight and training on the same explicitly requested GPU architecture.
+export SBATCH_PARTITION="${EECS542_PARTITION:-spgpu}"
+export SBATCH_GRES="${EECS542_GRES:-gpu:a40:1}"
+if [[ "$mode" == smoke ]]; then
+    export SBATCH_TIMELIMIT="${EECS542_WALLTIME:-00:30:00}"
+else
+    export SBATCH_TIMELIMIT="${EECS542_WALLTIME:-03:00:00}"
+fi
 export ODE_WIDTH=64 ODE_INTERVALS=8 FM_WEIGHT=0.01
 export EVAL_SPLIT=test SOLVER_SWEEP=1 EVAL_SOLVER=euler
 export REFERENCE_STEPS=512 TIMING_REPEATS=3
@@ -75,20 +79,7 @@ for method in d3g rematching; do
     (
         if [[ "$method" == d3g ]]; then source "$ENV_SCRIPT"; checkout="$D3G_CHECKOUT";
         else source "$RM_ENV_SCRIPT"; checkout="$RM_CHECKOUT"; fi
-        python - "$checkout" <<'PY'
-import sys
-sys.path.insert(0, sys.argv[1])
-import numpy, PIL, torch, torchvision, lpips
-import gaussian_renderer
-from scene import DeformModel, GaussianModel
-assert torch.cuda.is_available(), 'CUDA unavailable in allocated GPU job'
-x = torch.ones(8, device='cuda')
-assert x.sum().item() == 8
-print('GPU:', torch.cuda.get_device_name(0), 'PyTorch:', torch.__version__)
-# Warm/cache standard evaluation weights before any training jobs are queued.
-lpips.LPIPS(net='vgg').cuda().eval()
-print('Upstream imports, CUDA and LPIPS weights ready:', sys.argv[1])
-PY
+        python -u flow_matched/check_cuda.py "$checkout"
     )
 done
 source "$ENV_SCRIPT"
@@ -96,7 +87,7 @@ python flow_matched/check.py
 python -m unittest discover -s tests -v
 PREFLIGHT
 printf '\nGPU preflight: waits for queue/start/completion; no training on login node.\n'
-sbatch --wait --account="$ACCOUNT" --partition=gpu --gres=gpu:1 \
+sbatch --wait --account="$ACCOUNT" --partition="$SBATCH_PARTITION" --gres="$SBATCH_GRES" \
     --cpus-per-task=4 --mem=32G --time=00:20:00 --job-name=eecs542-check \
     --output="$work/logs/preflight-%j.log" "$preflight" "$project"
 # Use a fresh dataset per submission to avoid concurrent modification.
