@@ -34,6 +34,17 @@ def read(path):
     return json.loads(Path(path).read_text())
 
 
+def checkpoint_sh_degree(run, iteration, maximum):
+    """Preserve upstream's degree schedule when a PLY loader activates all SHs."""
+    checkpoint = run / "checkpoint.json"
+    if checkpoint.is_file():
+        state = read(checkpoint)
+        if state["iteration"] == iteration:
+            return state["active_sh_degree"]
+    # Both pinned D3G and official ReMatching promote SH once every 1000 steps.
+    return min(maximum, iteration // 1000)
+
+
 def open_model(checkout, dataset, run, iteration):
     """Load Gaussian PLY and model weights at the same explicit iteration."""
     import argparse
@@ -57,8 +68,7 @@ def open_model(checkout, dataset, run, iteration):
         DeformModel = ode_deformer(DeformModel, read(config_file))
     cloud = GaussianModel(data.sh_degree)
     scene = Scene(data, cloud, load_iteration=iteration, shuffle=False)
-    if config_file.is_file() and iteration == read(run / "checkpoint.json")["iteration"]:
-        cloud.active_sh_degree = read(run / "checkpoint.json")["active_sh_degree"]
+    cloud.active_sh_degree = checkpoint_sh_degree(run, iteration, cloud.max_sh_degree)
     deform = DeformModel(data.is_blender, data.is_6dof)
     deform.load_weights(str(run), iteration)
     deform.deform.eval()

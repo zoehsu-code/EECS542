@@ -4,6 +4,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+from train import controlled_source, replace_once
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -16,7 +18,7 @@ def main():
     import lpips
     from simple_knn._C import distCUDA2
     from gaussian_renderer import render
-    from scene import GaussianModel
+    from scene import GaussianModel, DeformModel
     from scene.cameras import Camera
     from utils.graphics_utils import BasicPointCloud
 
@@ -48,6 +50,34 @@ def main():
     if cloud.get_xyz.grad is None or not torch.isfinite(cloud.get_xyz.grad).all().item():
         raise RuntimeError('Preflight rasterizer center gradients are invalid')
     print('Rasterizer forward/backward kernel execution passed', flush=True)
+    # Validate the guarded source adapter and M2's extra dependencies/config.
+    source = (args.checkout / 'train.py').read_text()
+    config_file = args.checkout / 'rematching/arguments.conf'
+    if config_file.is_file():
+        from pyhocon import ConfigFactory
+        from rematching.mvf_utils import general
+        from rematching.mvf_utils.renaming import full_name
+        conf = ConfigFactory.parse_file(str(config_file))
+        prior = full_name(conf.get_string('prior.name'))
+        if prior is None:
+            raise ValueError('Unsupported official ReMatching prior')
+        general.get_class(prior)
+        replace_once(source, '"./rematching/arguments.conf"', repr(str(config_file)))
+        print('ReMatching config and selected prior import passed:', prior, flush=True)
+    else:
+        compile(controlled_source(source), str(args.checkout / 'train.py'), 'exec')
+        from model import ode_deformer
+        ode = ode_deformer(DeformModel, {"width": 8, "t0": 0., "intervals": 2})(is_blender=True)
+        offsets = ode.step(cloud.get_xyz.detach(), cloud.get_xyz.new_full((len(xyz), 1), .25))
+        (offsets[0].sum() + offsets[1].square().mean() + offsets[2].square().mean()).backward()
+        gradient = ode.deform.velocity.network[-1].bias.grad
+        if gradient is None or not torch.isfinite(gradient).all().item() or gradient.abs().sum().item() == 0:
+            raise RuntimeError('ODE velocity gradients failed through the upstream deformation adapter')
+        torch.cuda.synchronize()
+        print('Pinned ODE adapter source and CUDA backward checks passed', flush=True)
+    import PIL.Image
+    if not hasattr(PIL.Image, 'Resampling'):
+        raise RuntimeError('Dataset generator requires Pillow 9.1+ (Image.Resampling)')
     lpips.LPIPS(net='vgg').cuda().eval()
     print('CUDA extension and LPIPS preflight passed:', args.checkout, flush=True)
 

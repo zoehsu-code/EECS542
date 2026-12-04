@@ -97,6 +97,31 @@ execute on the allocated GPU architecture. An A40 allocation may reuse the old
 builds; if it fails too, rebuild the extensions for the selected architecture in
 a separate environment. The new GPU preflight itself still needs remote execution.
 
+## Dataset coverage and current submission scope
+
+| Data | Available evaluation | Included by the one-command launcher? |
+| --- | --- | --- |
+| Generated spotted sphere, rotation | RGB plus four fixed-ID metric 3D landmarks per frame | Yes, both smoke and pilot currently use this one sequence |
+| Generated sphere, translation | Same metrics | Generator supports it; submit separately |
+| Generated sphere, oscillation | Same metrics; configurable frequency | Generator supports it; submit separately |
+| Generated sphere, curved motion | Same metrics; configurable frequency | Generator supports it; submit separately |
+| Existing Hook scene | Held-out RGB; GT 3D motion only if separately supplied in the expected format | Not downloaded or submitted by the launcher; use the standalone workflow |
+| Preprocessed DyCheck/iPhone scene | Separate official RGB/keypoint evaluator | Adapter only; requires external preprocessed files, Shape of Motion checkout and GPU verification |
+
+The default generated sequence contains 60 RGB images at 256×256: 21 train,
+20 validation and 19 test frames. Timestamps 0 and 1 are in training; intermediate
+frames are interleaved across the splits. `landmarks.json` contains the true 3D
+positions and visibility of red/blue/green/orange spots. These annotations never
+supply FM endpoints. The camera is fixed, and the four landmark tracks are sparse,
+not dense scene motion; single-view geometry and reference-binding ambiguity
+limit what this experiment alone can establish. No full D-NeRF or DyCheck dataset
+is bundled in this repository. The launcher generates sphere data locally.
+
+The current pilot is one seed and one rotational sphere sequence, not a completed
+multi-scene benchmark. Use the generator plus standalone submitter for additional
+motions/frequencies or an existing Hook scene. Do not report other scenes as run
+unless their own jobs and evaluations have actually completed.
+
 ## Great Lakes
 
 Use a CUDA environment with PyTorch 1.13.1 or newer, torchvision, NumPy, Pillow, LPIPS, upstream D3G Python dependencies and its compiled rasterizer and nearest-neighbor extensions. The official M2 checkout also requires its upstream dependencies including PyHOCON. Use `RM_ENV_SCRIPT` if that checkout uses a separate tested environment. LPIPS VGG weights must be cached or downloadable on the compute nodes. Configure the Slurm partition, memory and walltime in `great_lakes/flow_job.sbatch` for your allocation.
@@ -252,3 +277,27 @@ isolation, physical secant targets, nonuniform timestamps, binding bias and
 visibility gaps. The optional upstream test compiles the patched pinned trainer.
 It does not execute CUDA training or rendering. No GPU quality, speedup, or FM
 improvement result has been produced by this implementation.
+
+
+## Additional review fixes and remaining checks
+
+Matched M3/M4 continuation now reconstructs the per-Gaussian radius buffer that
+upstream PLY loading omits, because the upstream loop accesses it even when
+pruning is disabled. Prediction restores the saved SH degree for ODE checkpoints
+and the verified upstream 1000-step schedule for M1/M2, preventing a short smoke
+checkpoint from being evaluated with untrained higher-order SH coefficients.
+Each trainer requests an ephemeral GUI port to avoid collisions on shared GPU
+nodes. Preflight scripts live inside their unique code snapshots, so concurrent
+submissions cannot overwrite each other's pending preflight file. The GPU
+preflight also validates the guarded ODE source adapter, exercises its CUDA
+gradient path, and checks the selected official M2 prior imports and config API.
+
+CPU regression checks cover the continuation buffer, teacher isolation, SH degree
+restoration and all four synthetic motion generators. End-to-end training,
+checkpoint save/reload, RGB evaluation, all solver budgets, actual GPU memory and
+runtime, and DyCheck still require successful remote jobs. A40 selection alone
+does not certify existing compiled kernels. Baseline training retains the official
+upstream save/update behavior (including saving before the final optimizer step);
+ODE checkpoints are saved after their update. Iteration labels therefore should
+not be interpreted as an exact equality of optimizer-step counts across baselines
+and ODE models.

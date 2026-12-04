@@ -74,6 +74,9 @@ class Experiment:
         cloud.optimizer.load_state_dict(state["cloud"])
         deform.optimizer.load_state_dict(state["deform"])
         cloud.active_sh_degree = state["sh_degree"]
+        # Upstream load_ply leaves this buffer empty, but the loop still updates
+        # it even with densification disabled in the matched continuations.
+        cloud.max_radii2D = cloud.get_xyz.new_zeros(len(cloud.get_xyz))
         if self.args.method == "m4":
             from model import frozen_teacher
             self.teacher, self.teacher_xyz = frozen_teacher(deform.deform.velocity, cloud.get_xyz)
@@ -199,7 +202,7 @@ def main():
     sys.argv = [str(script), "-s", str(args.dataset), "-m", str(args.output), "--eval",
                 "--is_blender", "-r", "1", "--iterations", str(args.iterations),
                 "--warm_up", str(args.warmup), "--save_iterations", str(args.iterations),
-                "--test_iterations", "-1", *extra]
+                "--test_iterations", "-1", "--port", "0", *extra]
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
     exec(compile(source, str(script), "exec"), globals_)

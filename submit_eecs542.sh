@@ -69,12 +69,13 @@ export ODE_WIDTH=64 ODE_INTERVALS=8 FM_WEIGHT=0.01
 export EVAL_SPLIT=test SOLVER_SWEEP=1 EVAL_SOLVER=euler
 export REFERENCE_STEPS=512 TIMING_REPEATS=3
 unset SHAPE_OF_MOTION
-preflight="$work/config/preflight.sbatch"
+preflight="$project/preflight.sbatch"
 cat > "$preflight" <<'PREFLIGHT'
 #!/usr/bin/env bash
 set -eo pipefail
 cd "$1"
 # Each environment runs in its own subshell; compiled extensions must be built already.
+export PYTHONUNBUFFERED=1
 for method in d3g rematching; do
     (
         if [[ "$method" == d3g ]]; then source "$ENV_SCRIPT"; checkout="$D3G_CHECKOUT";

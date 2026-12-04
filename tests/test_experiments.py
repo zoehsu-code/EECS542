@@ -10,11 +10,11 @@ from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "flow_matched"))
 import torch
-from common import dump
+from common import dump, checkpoint_sh_degree
 from efficiency import FieldCalls, integration_reference
 from evaluate import evaluate_tracks
 from model import VelocityField, frozen_teacher, integrate, local_fm_loss
-from train import controlled_source
+from train import controlled_source, Experiment
 
 
 class SolverTests(unittest.TestCase):
@@ -151,6 +151,68 @@ class MotionTests(unittest.TestCase):
         self.assertIsNone(result['velocity_rmse'])
         self.assertEqual(result['valid_velocity_pairs'], 0)
         self.assertEqual(result['valid_point_times'], 2)
+
+
+class CheckpointTests(unittest.TestCase):
+    def test_sh_degree_uses_saved_state_or_upstream_schedule(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run = Path(folder)
+            self.assertEqual(checkpoint_sh_degree(run, 12, 3), 0)
+            self.assertEqual(checkpoint_sh_degree(run, 1999, 3), 1)
+            self.assertEqual(checkpoint_sh_degree(run, 6000, 3), 3)
+            dump(run / "checkpoint.json", {"iteration": 12, "active_sh_degree": 2})
+            self.assertEqual(checkpoint_sh_degree(run, 12, 3), 2)
+
+    def test_matched_branches_restore_radius_buffer_and_isolated_teacher(self):
+        for method in ("m3", "m4"):
+            with self.subTest(method=method), tempfile.TemporaryDirectory() as folder:
+                base = Path(folder)
+                state = {"cloud": {}, "deform": {}, "sh_degree": 1}
+                torch.save(state, base / "optimizer.pth")
+                cloud = SimpleNamespace(get_xyz=torch.zeros(5, 3),
+                    optimizer=mock.Mock(), max_radii2D=torch.empty(0), active_sh_degree=3)
+                field = VelocityField(8)
+                deform = SimpleNamespace(deform=SimpleNamespace(velocity=field),
+                    optimizer=mock.Mock(), load_weights=mock.Mock())
+                scene = SimpleNamespace(getTrainCameras=lambda: [
+                    SimpleNamespace(fid=torch.tensor(t)) for t in [0., .5, 1.]])
+                experiment = Experiment.__new__(Experiment)
+                experiment.args = SimpleNamespace(base_run=base, method=method)
+                experiment.start, experiment.teacher = 10, None
+                experiment.restore(None, cloud, deform, scene)
+                self.assertEqual(cloud.active_sh_degree, 1)
+                self.assertEqual(tuple(cloud.max_radii2D.shape), (5,))
+                # The upstream training loop performs this even when pruning is off.
+                visible = torch.tensor([True, False, True, True, False])
+                cloud.max_radii2D[visible] = torch.maximum(cloud.max_radii2D[visible], torch.ones(3))
+                if method == "m4":
+                    self.assertTrue(all(not p.requires_grad for p in experiment.teacher.parameters()))
+                    self.assertNotEqual(experiment.teacher_xyz.data_ptr(), cloud.get_xyz.data_ptr())
+                else:
+                    self.assertIsNone(experiment.teacher)
+
+
+class DatasetTests(unittest.TestCase):
+    def test_all_four_sphere_motions_have_disjoint_splits_and_metric_tracks(self):
+        import importlib.util
+        script = Path(__file__).resolve().parents[1] / "experiments/generate_spotted_sphere.py"
+        spec = importlib.util.spec_from_file_location("sphere_generator", script)
+        generator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(generator)
+        from common import read
+        with tempfile.TemporaryDirectory() as folder:
+            for motion in ["rotation", "translation", "oscillation", "curved"]:
+                destination = Path(folder) / motion
+                generator.generate(destination, motion=motion, frequency=.5, frame_count=7)
+                frames = [read(destination / ("transforms_" + split + ".json"))["frames"]
+                          for split in ["train", "val", "test"]]
+                names = [{r["file_path"] for r in rows} for rows in frames]
+                self.assertFalse(names[0] & names[1] or names[0] & names[2] or names[1] & names[2])
+                self.assertEqual([len(rows) for rows in frames], [3, 2, 2])
+                truth = read(destination / "landmarks.json")
+                self.assertEqual(len(truth), 7)
+                self.assertTrue(all(len(row["points"]) == 4 for row in truth))
+                self.assertTrue(all(len(point["xyz"]) == 3 for row in truth for point in row["points"]))
 
 
 class AdapterTests(unittest.TestCase):
