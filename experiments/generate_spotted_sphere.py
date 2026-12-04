@@ -60,15 +60,14 @@ def generate(destination, motion="rotation", frequency=1.0, frame_count=60, ampl
         rotation = np.array([[c, 0, s], [0, 1, 0], [-s, 0, c]])
         rgb = np.full((*hit.shape, 3), 242, dtype=np.uint8)
         points = []
-        for spot_index, (name, x, y, color) in enumerate(SPOTS):
+        for name, x, y, color in SPOTS:
             normal = rotation @ np.array([x, y, np.sqrt(1 - x*x - y*y)])
             point = center + normal
             rgb[hit & (surface @ normal >= np.cos(0.105))] = color
             px = SIZE / 2 + FOCAL * point[0] / (DISTANCE - point[2])
             py = SIZE / 2 - FOCAL * point[1] / (DISTANCE - point[2])
             points.append({"id": name, "xyz": point.tolist(), "xy": [px, py],
-                           "visible": bool(normal @ (camera[:3, 3] - center) > 1),
-                           "pact_train": split == "train" and spot_index < 2})
+                           "visible": bool(normal @ (camera[:3, 3] - center) > 1)})
         rgb = (rgb * illumination[..., None]).clip(0, 255).astype(np.uint8)
         rgb[~hit] = 0
         stem = f"./{split}/r_{index:03d}"

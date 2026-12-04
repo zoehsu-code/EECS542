@@ -1,40 +1,175 @@
-# EECS 542 | Dynamic reconstruction experiments
+# EECS 542 · Neural ODE and Local Flow Matching
 
-The current four-method experiment is documented in [Neural ODE and Local FM](flow_matched/README.md): preserved D3G and official ReMatching, matched ODE branches, held-out motion/reconstruction metrics, and measured solver-budget sweeps. CPU regression tests are in `tests/`. GPU experiments have not been run here.
+This repository implements the four-method comparison below. Train all methods
+on RGB reconstruction, then evaluate held-out reconstruction, motion fidelity,
+temporal trajectory accuracy and numerical integration efficiency. Local FM
+endpoints come exclusively from a frozen M3 teacher. Ground-truth motion is
+reserved for independent evaluation.
 
-The original PACT experiment is preserved below for reference. Its simplified rigid prior is distinct from the official M2 ReMatching run.
+Run commands from the repository root. GPU training and rendering require
+Great Lakes or another CUDA machine; CPU tests validate the core components.
 
-## Original spotted-sphere drift experiment
+| ID | Training | Implementation |
+| --- | --- | --- |
+| M1 | D3G RGB objective | Pinned upstream D3G |
+| M2 | RGB plus ReMatching | Official NVIDIA checkout and its selected HOCON file |
+| M3 | RGB objective with physical-time Neural ODE | Upstream renderer and rotation/scale heads, new velocity MLP for centers |
+| M4 | Same M3 plus Local FM | Frozen M3 endpoints and secant-velocity matching at sampled physical times |
 
-| Array task | Group | Loss after the common warm-up |
-|---|---|---|
-| 0 | D3G baseline | RGB |
-| 1 | D3G + ReMatching baseline | RGB + rigid velocity residual |
-| 2 | D3G + ReMatching + PACT | RGB + the same rigid residual + landmark reprojection |
+M3 and M4 restore the same teacher checkpoint, including Gaussian state, velocity and rotation/scale weights, and both optimizers. Densification and pruning are disabled in both fine-tuning branches. Pseudo-targets are computed on demand from the frozen teacher and a cloned set of canonical centers using only adjacent distinct training timestamps. True sphere tracks and iPhone keypoints are only read by inference/evaluation. RK2 midpoint integration uses a shared physical-time grid with a partial terminal step, on timestamps in [0,1]. Velocity MLP width 64 and eight integration intervals are starting points for the GPU pilot. M3 and M4 share the same architecture and integration settings. The upstream D3G checkpoint cannot serve as the M3 teacher.
 
-ReMatching is implemented here as the Gaussian-center rigid least-squares term from [ReMatching, Eq. 9](https://arxiv.org/abs/2411.00705). This variant uses finite differences, checks up to 2,048 Gaussians at the sampled training timestamp, and averages their squared residuals. The paper's additional image-space term and other priors are outside this comparison. PACT uses only the visible red and blue training annotations. It binds them once using approximate front-to-back contributions from projected Gaussian footprints, and reuses the IDs and weights throughout training. The RGB-only group and both regularized groups use the same settings. Densification ends when the extra losses start, after the default D3G warm-up. A common unit scene extent handles the single fixed camera.
+## Great Lakes
 
-## Submit on Great Lakes
+Use a CUDA environment with PyTorch 2.x, torchvision, NumPy, Pillow, LPIPS, upstream D3G Python dependencies and its compiled rasterizer and nearest-neighbor extensions. The official M2 checkout also requires its upstream dependencies including PyHOCON. Use `RM_ENV_SCRIPT` if that checkout uses a separate tested environment. LPIPS VGG weights must be cached or downloadable on the compute nodes. Configure the Slurm partition, memory and walltime in `great_lakes/flow_job.sbatch` for your allocation.
 
-Unzip this package. Use the existing D3G Hook environment with its compiled CUDA extensions. Point `D3G_CHECKOUT` at an upstream checkout pinned to `ac423728df780ee57a82025a6d7c4c7312fdf9bb` with submodules initialized. If your working Hook checkout differs, create a separate checkout and build its extensions using the upstream [D3G setup](https://github.com/ingra14m/Deformable-3D-Gaussians). The scripts leave the upstream files untouched.
+```bash
+git clone --recursive https://github.com/ingra14m/Deformable-3D-Gaussians.git "$D3G_CHECKOUT"
+git -C "$D3G_CHECKOUT" checkout ac423728df780ee57a82025a6d7c4c7312fdf9bb
+git -C "$D3G_CHECKOUT" submodule update --init --recursive
+git clone --recursive https://github.com/nv-tlabs/ReMatchingDynamicReconstructionFlow.git "$RM_CHECKOUT"
+# Build the CUDA extensions for each checkout in its intended environment.
+source "$ENV_SCRIPT"
+python flow_matched/check.py
+python experiments/generate_spotted_sphere.py "$SCRATCH/eecs542_sphere"
+bash great_lakes/submit_flow.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
+  "$ENV_SCRIPT" "$SCRATCH/eecs542_sphere" "$SCRATCH/eecs542_runs" 5000 6000
+```
 
-In the commands below, set `ACCOUNT`, `D3G_CHECKOUT`, and `ENV_SCRIPT` to your Slurm account, absolute D3G path, and a shell script containing the module loads and environment activation from your Hook job. Source that same script to install the evaluation dependencies before submission.
+The submitter stages each dataset under a fresh run directory. M1 prepares the shared initial point cloud. M2 and the M3 teacher depend on M1, and final M3/M4 depend on the teacher. Each final method gets the same total number of training iterations. A short smoke run can use `WARMUP=5` and base/final iterations `10 12` to exercise the pipeline before the 5K/6K pilot. Set `ODE_WIDTH`, `ODE_INTERVALS` and `FM_WEIGHT` before submission if needed. For M2, leave the official config in place or supply the exact config used on Great Lakes via `RM_CONFIG=/absolute/path/to/arguments.conf`. The run archives the effective file and checkout revision. The default released config observed during implementation uses `P1_P4`; inspect your archived `rematching.conf` before reporting the prior.
+
+For Hook, replace the dataset argument with the existing Hook scene directory. Use `EVAL_SPLIT=val` for the 20-frame Hook validation setup. Training uses the train split and prediction labels the evaluated split explicitly. Use one run directory per sphere motion and frequency. The generator supports `--motion rotation|translation|oscillation|curved`, `--frequency` (cycles per sequence), `--frames`, and `--amplitude`. For example:
+
+```bash
+python experiments/generate_spotted_sphere.py "$SCRATCH/sphere_f4" --motion oscillation --frequency 4
+```
+
+## Experiment stages and standalone commands
+
+1. Generate or prepare the dataset, keeping train/validation/test splits separate.
+2. Train M1 and official M2 with the same total iteration budget. Run M1 first
+   to initialize the shared dataset point cloud.
+3. Train the M3 teacher to the base iteration.
+4. Continue M3 and M4 from that same checkpoint to the final iteration. M4 adds
+   Local FM using adjacent training timestamps from the frozen teacher.
+5. Render and score all four final checkpoints on the designated held-out split.
+6. Sweep the trained M3/M4 checkpoints at the six solver budgets, then compare
+   motion and reconstruction at equal NFE and NFE at a fixed motion threshold.
+
+For the commands below, set `DATA` to the prepared dataset and `RUN` to a fresh
+experiment directory. Set `D3G_CHECKOUT`, `RM_CHECKOUT` and `ENV_SCRIPT` as in
+the Great Lakes setup. The 5000/6000 iteration values are pilot settings.
 
 ```bash
 source "$ENV_SCRIPT"
-python -m pip install -r baselines/d3g/requirements.txt
-bash great_lakes/submit.sh "$ACCOUNT" "$D3G_CHECKOUT" "$ENV_SCRIPT" \
-  "$SCRATCH/eecs542_runs" 5000 3500
+python flow_matched/train.py m1 "$D3G_CHECKOUT" "$DATA" "$RUN/m1" --iterations 6000
+# Use RM_ENV_SCRIPT here if M2 requires its own environment.
+python flow_matched/train.py m2 "$RM_CHECKOUT" "$DATA" "$RUN/m2" --iterations 6000
+python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/teacher" --iterations 5000
+python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/m3" --iterations 6000 --base-run "$RUN/teacher"
+python flow_matched/train.py m4 "$D3G_CHECKOUT" "$DATA" "$RUN/m4" --iterations 6000 --base-run "$RUN/teacher"
+python flow_matched/predict.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/prediction" --iteration 6000 --diagnostics
+python flow_matched/evaluate.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4/prediction" "$RUN/m4/evaluation"
 ```
 
-The array allocates one GPU for each run and runs one task at a time. It generates identical dataset splits separately in each task to avoid concurrent writes. Modify the partition, GPU type, or walltime in `great_lakes/spot_array.sbatch` if required by your allocation. Check jobs with `squeue -u "$USER"`.
+Repeat prediction and evaluation for `m1`, `m2`, `m3`, and `m4`; use `RM_CHECKOUT` for M2 and `D3G_CHECKOUT` for the other methods. Run the summarizer after all four evaluations complete. Baseline weights and Gaussian checkpoint iterations must match when predicting. Prediction stores paired images, an explicit frame manifest and, for the sphere, fixed-reference 3D tracks. Reference queries use source-frame alpha compositing of the target Gaussian centers, normalized by source opacity on the sphere. The reference binding error is reported separately. `evaluate.py` writes PSNR, SSIM, and VGG LPIPS, per-frame RGB scores, and sphere 3D EPE per point-time plus its mean. Local path length ratio is an ODE diagnostic computed on deterministic sampled Gaussian identities, with near-zero chords excluded and counted. Held-out trajectory RMSE and finite-difference velocity RMSE use the same fixed identities (definitions below).
 
-## Read the outputs
+### One DyCheck scene
 
-The submit command prints the run directory. Each group writes a training log, model, and `evaluation/comparison.mp4`, `evaluation/metrics.json`, and `evaluation/per_frame.csv`. The evaluator compares rendered color centroids to GT image centroids in 19 held-out test frames. It reports per-color pixel error and missed detections alongside PSNR. Red/blue received direct PACT coordinates during training. Green/orange measure transfer to spots without direct coordinate supervision. Reference-frame binding errors are printed in the PACT log. The upstream runner reads train and test splits. The generated validation split is reserved and is not used by the default command. Default weights are 0.001 for ReMatching and 0.01 for PACT and should be treated as initial settings.
+Use a Shape of Motion checkout and one preprocessed iPhone scene containing official split JSONs, calibrated COLMAP cameras, metric scale, RGB, depth, co-visibility masks and point annotations. Ensure the evaluation environment also has the official Shape of Motion dependencies. Set `SHAPE_OF_MOTION=/absolute/path/to/shape-of-motion` and pass the iPhone scene as the dataset argument of `submit_flow.sh`. The submitter uses `dycheck.py prepare` to stage the calibrated data, then exports the official `results/rgb` and `results/keypoints.npz` format and calls the official `scripts/evaluate_iphone.py`. If preparation reports missing calibrated cameras or annotations, use a scene with the corresponding official preprocessing outputs. The end-to-end iPhone adapter requires verification on an actual scene with CUDA. The official evaluator's extra 2D metrics are supplementary.
 
-First run 5K to check the full pipeline. For a longer experiment, pass the same final iteration and loss start for all three groups and adjust walltime. Keep the test split untouched when choosing settings.
+## Verification boundary
 
-## Current Flow-Matched Deformation experiments
+CPU checks cover constant-field integration, secant targets, teacher detachment, gradients through reconstruction-side integration and Local FM, pixel lookup, and synthetic 3D EPE. This implementation needs an actual Great Lakes GPU run to validate the rasterizer path, peak memory, training convergence, and the iPhone evaluator. Run outputs are created by the jobs.
 
-See [Physical-time Local Flow Matching](flow_matched/README.md) for the M1–M4 training, prediction, evaluation, and Great Lakes workflow.
+
+## Step-budget evaluation and metric definitions
+
+The agreed experiment keeps M1 D3G, M2 official ReMatching, M3 Neural ODE, and
+M4 Neural ODE + Local FM. The training solver remains midpoint on a shared physical-time grid. Solver overrides are evaluation
+only and do not change checkpoint weights.
+
+```bash
+# Run once for each trained m3 and m4 branch, using separate fresh outputs.
+python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m3" "$RUN/m3/sweep" \
+  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/sweep" \
+  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+```
+
+`great_lakes/flow_job.sbatch` now performs these sweeps for M3/M4 on the standard
+RGB/landmark dataset path. Set `SOLVER_SWEEP=0` to omit it, or `EVAL_SOLVER=midpoint`
+(or `rk4`) to change the evaluation solver. `REFERENCE_STEPS` (default 512) and
+`TIMING_REPEATS` (default 3) control reference resolution and timing repeats.
+The official DyCheck adapter retains its separate evaluator; step sweeps on that
+path are not wired into Slurm. Arbitrary real scenes without metric 3D annotations
+cannot provide these GT motion scores.
+
+Each budget directory contains prediction images, fixed-ID tracks when available,
+`efficiency.json`, and image/track evaluation files. `budgets.csv` preserves every
+completed budget; failed commands stop the sweep without inventing rows. Fresh
+output directories prevent overwriting earlier results. `summarize.py` includes
+the new motion and efficiency fields for standard per-method evaluations.
+
+| Metric | Definition and scope |
+| --- | --- |
+| `3d_epe` | Mean Euclidean **position** error, retained for compatibility with existing outputs. Includes reference binding bias. |
+| `displacement_3d_epe` | Mean Euclidean error of displacement from the fixed training reference; only reference-visible identities are evaluated. |
+| `trajectory_rmse` | Square root of mean squared Euclidean position error over visible held-out point-times; an accuracy measure, not proof of smoothness. |
+| `velocity_rmse` | Root mean squared Euclidean error of secant velocities between consecutive held-out timestamps, divided by actual normalized time difference. Both endpoints must be visible; gaps are not bridged. Not instantaneous analytic velocity. |
+| `reference_binding_epe` | Position error at the fixed training reference, reported separately. |
+| PSNR / SSIM / `lpips_vgg` | Paired held-out RGB. Standard VGG LPIPS now uses `normalize=True` for RGB in [0,1]. Older flow scores used unnormalized input; rerun all four groups before comparison. |
+| `mean_nfe` | Measured velocity-network forward calls per canonical-to-target query, averaged over frames/repeats. One call evaluates all Gaussian centers. Not a count of per-point calls. Null for M1/M2. |
+| `mean_deformation_seconds` | Wall time for deformation, with CUDA synchronization around each query. |
+| `mean_inference_seconds` | Deformation plus rendering wall time after warmup. Excludes loading, saving, tracking, reference computations and diagnostics; records device and per-repeat samples. |
+| `integration_rmse` | Euclidean position RMSE on deterministic Gaussian identities versus the **same learned field** integrated with dense RK4. No ground truth involved. |
+| `reference_convergence_rmse` | Difference between RK4 references at N and 2N steps; report it with integration error and increase N if it is material. It is a convergence diagnostic, not a certified error bound. |
+
+An exact budget means N steps per query from canonical time 0 to the requested
+time, including non-grid timestamps. NFE is N for Euler, 2N for midpoint, 4N for
+RK4, except zero-duration queries use zero calls. Default prediction without
+overrides preserves the training integration grid. Reference error uses up to
+256 evenly spaced canonical Gaussian identities, with N=512 and 2N=1024 by
+default. Missing motion annotations or valid velocity pairs produce missing/null
+values, never zero-error claims. All motion distances use the dataset coordinate
+units; velocity uses those units per normalized sequence time.
+
+M4 logs raw FM loss, reconstruction loss, weight, iteration and sampled training
+interval to `fm_loss.jsonl`. Its endpoints use a deep-copied, frozen M3 velocity
+field and a detached cloned canonical cloud, unaffected by student updates.
+The checkpoint optimizers and weights are shared by the controlled M3/M4
+branches; each branch then uses its own output directory. Ground truth is read
+only by prediction/evaluation, never by the FM objective.
+
+Compare motion and reconstruction at equal NFE, and the smallest measured NFE
+meeting a **predeclared** motion-error threshold. Do not infer improved efficiency
+from identical fixed-step NFE or lower integration error alone. Report all budgets,
+seeds, GT fidelity and reference-convergence diagnostics, including negative results.
+Choose settings on validation and reserve test for final reporting. Straightness
+is supplementary: making a path straighter does not establish true motion accuracy.
+
+## Compare the completed runs
+
+```bash
+python flow_matched/summarize.py "$RUN" --output "$RUN/tables" --plots
+```
+
+The summary includes the four standard evaluations. Each ODE branch also has
+its own `sweep/budgets.csv` for comparing all six integration budgets. No result
+files are included in this repository; these files are produced by actual runs.
+
+## Reproducible CPU verification
+
+```bash
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
+python flow_matched/check.py
+# Also verifies that all guarded training patches apply to the pinned source:
+D3G_CHECKOUT=/path/to/pinned/D3G python -m unittest discover -s tests -v
+```
+
+These tests exercise actual solver execution/NFE at all six budgets, nonzero
+partial intervals, nonlinear-field convergence, gradients, frozen teacher
+isolation, physical secant targets, nonuniform timestamps, binding bias and
+visibility gaps. The optional upstream test compiles the patched pinned trainer.
+It does not execute CUDA training or rendering. No GPU quality, speedup, or FM
+improvement result has been produced by this implementation.
