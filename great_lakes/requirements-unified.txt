@@ -1,0 +1,15 @@
+# Shared dependencies for all four methods; Torch/torchvision are installed separately.
+numpy==1.23.5
+Pillow==9.5.0
+plyfile==0.8.1
+tqdm==4.66.5
+imageio==2.27.0
+imageio-ffmpeg==0.4.9
+opencv-python-headless==4.8.1.78
+scipy==1.10.1
+dearpygui==1.10.1
+lpips==0.1.4
+pyhocon==0.3.61
+einops==0.6.1
+ninja==1.11.1.1
+matplotlib==3.7.5

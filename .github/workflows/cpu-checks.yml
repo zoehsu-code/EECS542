@@ -23,7 +23,7 @@ jobs:
           D3G_CHECKOUT: ${{ github.workspace }}/upstream-d3g
       - run: python flow_matched/check.py
       - run: python -m compileall -q flow_matched tests
-      - run: bash -n great_lakes/flow_job.sbatch great_lakes/submit_flow.sh
+      - run: bash -n submit_eecs542.sh great_lakes/*.sh great_lakes/*.sbatch
 
   legacy-python37:
     runs-on: ubuntu-latest

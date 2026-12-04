@@ -18,6 +18,40 @@ Great Lakes or another CUDA machine; CPU tests validate the core components.
 
 M3 and M4 restore the same teacher checkpoint, including Gaussian state, velocity and rotation/scale weights, and both optimizers. Densification and pruning are disabled in both fine-tuning branches. Pseudo-targets are computed on demand from the frozen teacher and a cloned set of canonical centers using only adjacent distinct training timestamps. True sphere tracks and iPhone keypoints are only read by inference/evaluation. RK2 midpoint integration uses a shared physical-time grid with a partial terminal step, on timestamps in [0,1]. Velocity MLP width 64 and eight integration intervals are starting points for the GPU pilot. M3 and M4 share the same architecture and integration settings. The upstream D3G checkpoint cannot serve as the M3 teacher.
 
+## One shared environment for M1–M4 (recommended)
+
+All four methods can use one identical software environment and one identical
+rasterizer build. The official repositories inspected here share rasterizer pin
+`d595eacabe86334988cd4273e0aaa07858b5ad2e`. The shared setup uses Python 3.9,
+PyTorch 1.13.1+cu116, torchvision 0.14.1+cu116, CUDA toolkit 11.6.2, pinned
+shared dependencies, and simple-knn pin `44f764299fa305faf6ec5ebd99939e0508331503`.
+The new environment lives at `$SCRATCH/eecs542/envs/eecs542`. Existing Conda
+environments are not changed or used as package overlays by this setup.
+
+From the updated cloned repository on a login node:
+
+```bash
+bash great_lakes/setup_unified_env.sh
+# Only after setup reports successful GPU validation:
+bash submit_eecs542.sh smoke
+```
+
+Python packages and extension sources are downloaded on the login node. Both
+CUDA extensions are compiled once in an A40 GPU job, with architectures 7.0,
+8.0 and 8.6. Separate validation processes test the D3G and ReMatching checkouts
+using the SAME environment and SAME compiled packages, then run CPU regression
+checks. Successful setup writes BOTH `ENV_SCRIPT` and `RM_ENV_SCRIPT` to the same
+`great_lakes/unified_env.sh` inside a frozen code snapshot. Future smoke/pilot
+submissions use that saved configuration automatically.
+
+Conda/Pip/VGG caches are placed under `$SCRATCH/eecs542/cache/`. Setup logs are
+`$SCRATCH/eecs542/logs/setup-unified-JOBID.log`; the build directory archives
+`packages.txt` with the installed versions. Setup aborts instead of overwriting
+an unrelated existing environment at the target path. A failed setup can be
+retried if the prefix was created by this script. CUDA build compatibility and
+end-to-end training still require actual remote execution; these installation
+commands have not been run on the user's Great Lakes account by the assistant.
+
 ## Clone and submit on Great Lakes
 
 This launcher uses the existing CSE584 account and your personal Scratch directory.
@@ -26,10 +60,14 @@ Clone on a Great Lakes login node, then run the small end-to-end smoke pipeline:
 ```bash
 git clone --branch feature/local-fm-evaluation https://github.com/zoehsu-code/EECS542.git
 cd EECS542
+bash great_lakes/setup_unified_env.sh
 bash submit_eecs542.sh smoke
 ```
 
-The launcher asks for absolute paths to your **already built** pinned D3G and official
+The shared setup installs a new environment, builds both CUDA extensions once,
+and saves one activation script for all methods only after validation. It uses
+the known upstream paths below (or the saved checkout paths). If you skip this
+setup, the launcher asks for absolute paths to your **already built** pinned D3G and official
 ReMatching checkouts and the shell scripts that activate their CUDA environments.
 Press Enter at the ReMatching environment prompt only if it shares the D3G environment.
 It saves these paths in `$SCRATCH/eecs542/config/environments.sh`. It does not install
@@ -65,7 +103,7 @@ allow explicit overrides; the selected GPU must be supported by the compiled
 CUDA extensions in both environments. Pilot runtime remains to be
 measured; a job reaching its limit will stop. Do not treat submission as completion.
 
-## Existing Great Lakes environments
+## Alternative: existing separate Great Lakes environments
 
 The Python 3.7.16 / PyTorch 1.13.1+cu116 environments reported for this setup
 can be checked before considering an upgrade. The code uses checkpoint APIs
@@ -303,7 +341,7 @@ not be interpreted as an exact equality of optimizer-step counts across baseline
 and ODE models.
 
 
-## Repair an incompatible installed rasterizer
+## Alternative: repair separate environments with isolated rasterizers
 
 If preflight reports `forward() got an unexpected keyword argument
 'means2D_densify'`, the installed `diff_gaussian_rasterization` package does not
