@@ -18,6 +18,50 @@ Great Lakes or another CUDA machine; CPU tests validate the core components.
 
 M3 and M4 restore the same teacher checkpoint, including Gaussian state, velocity and rotation/scale weights, and both optimizers. Densification and pruning are disabled in both fine-tuning branches. Pseudo-targets are computed on demand from the frozen teacher and a cloned set of canonical centers using only adjacent distinct training timestamps. True sphere tracks and iPhone keypoints are only read by inference/evaluation. RK2 midpoint integration uses a shared physical-time grid with a partial terminal step, on timestamps in [0,1]. Velocity MLP width 64 and eight integration intervals are starting points for the GPU pilot. M3 and M4 share the same architecture and integration settings. The upstream D3G checkpoint cannot serve as the M3 teacher.
 
+## Clone and submit on Great Lakes
+
+This launcher uses the existing CSE584 account and your personal Scratch directory.
+Clone on a Great Lakes login node, then run the small end-to-end smoke pipeline:
+
+```bash
+git clone --branch feature/local-fm-evaluation https://github.com/zoehsu-code/EECS542.git
+cd EECS542
+bash submit_eecs542.sh smoke
+```
+
+The launcher asks for absolute paths to your **already built** pinned D3G and official
+ReMatching checkouts and the shell scripts that activate their CUDA environments.
+Press Enter at the ReMatching environment prompt only if it shares the D3G environment.
+It saves these paths in `$SCRATCH/eecs542/config/environments.sh`. It does not install
+or compile upstream dependencies. Missing code, an incorrect D3G revision or failed
+GPU preflight stops the submission. The preflight waits for a GPU allocation and
+checks CUDA, upstream imports, LPIPS weights and CPU regression tests.
+
+After the smoke jobs finish successfully, launch the 5000/6000-iteration pilot:
+
+```bash
+bash submit_eecs542.sh pilot
+squeue -u "$USER"
+```
+
+Pilot mode first checks that all four smoke evaluations and both six-budget sweeps
+are complete. Smoke uses warmup/base/final iterations 5/10/12 and is a pipeline
+check, not a model-quality experiment. Neither command has been run on Great Lakes
+by this implementation.
+
+By default the account is `cse584w26_class` and the personal Scratch directory is
+`/scratch/cse584w26_class_root/cse584w26_class/$USER`. That directory must already
+exist and be writable. To use another assigned account and location, explicitly
+set `EECS542_ACCOUNT` and `EECS542_SCRATCH` before invoking the launcher.
+
+The launcher creates fresh datasets, run directories, logs and immutable code
+snapshots under `$SCRATCH/eecs542/{data,runs,logs,code,config}`. It copies the cloned
+repository's current **committed** version into the snapshot; local uncommitted
+edits are not included. Submission output prints the exact run directory and job
+IDs. Jobs use the `gpu` partition with a two-hour limit each, overriding the older
+eight-hour directive in the underlying batch script. Pilot runtime remains to be
+measured; a job reaching its limit will stop. Do not treat submission as completion.
+
 ## Great Lakes
 
 Use a CUDA environment with PyTorch 2.x, torchvision, NumPy, Pillow, LPIPS, upstream D3G Python dependencies and its compiled rasterizer and nearest-neighbor extensions. The official M2 checkout also requires its upstream dependencies including PyHOCON. Use `RM_ENV_SCRIPT` if that checkout uses a separate tested environment. LPIPS VGG weights must be cached or downloadable on the compute nodes. Configure the Slurm partition, memory and walltime in `great_lakes/flow_job.sbatch` for your allocation.
