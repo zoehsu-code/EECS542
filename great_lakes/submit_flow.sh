@@ -17,7 +17,8 @@ warmup="${WARMUP:-3000}"
 split="${EVAL_SPLIT:-test}"
 shape=""
 if [[ -n "${SHAPE_OF_MOTION:-}" ]]; then shape="$(cd "$SHAPE_OF_MOTION" && pwd)"; fi
-[[ -r "$environment" && -r "$d3g/train.py" && -r "$rm/rematching/arguments.conf" ]]
+[[ -r "$environment" && -r "$d3g/train.py" ]]
+if [[ "${ODE_ONLY:-0}" != 1 ]]; then [[ -r "$rm/rematching/arguments.conf" ]]; fi
 [[ "$base" =~ ^[0-9]+$ && "$final" =~ ^[0-9]+$ && "$warmup" =~ ^[0-9]+$ ]]
 (( 0 <= warmup && warmup < base && base < final ))
 [[ "$split" == val || "$split" == test ]]
@@ -50,6 +51,15 @@ submit() {
     printf '%s %s\n' "$method" "$job" >> "$root/jobs.tsv"
     printf '%s\n' "$job"
 }
+
+# In ODE-only runs the teacher initializes points3d.ply before either branch.
+if [[ "${ODE_ONLY:-0}" == 1 ]]; then
+    teacher="$(submit teacher "$d3g" "$environment" "$base" '')"
+    m3="$(submit m3 "$d3g" "$environment" "$final" "$teacher")"
+    m4="$(submit m4 "$d3g" "$environment" "$final" "$teacher")"
+    printf 'Teacher: %s\nM3: %s\nM4: %s\n' "$teacher" "$m3" "$m4"
+    exit 0
+fi
 
 # M1 creates the shared upstream points3d.ply before any other process can read it.
 m1="$(submit m1 "$d3g" "$environment" "$final" '')"
