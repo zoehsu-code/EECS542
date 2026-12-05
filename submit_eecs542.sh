@@ -87,10 +87,21 @@ source "$ENV_SCRIPT"
 python flow_matched/check.py
 python -m unittest discover -s tests -v
 PREFLIGHT
-printf '\nGPU preflight: waits for queue/start/completion; no training on login node.\n'
-sbatch --wait --account="$ACCOUNT" --partition="$SBATCH_PARTITION" --gres="$SBATCH_GRES" \
-    --cpus-per-task=4 --mem=32G --time=00:20:00 --job-name=eecs542-check \
-    --output="$work/logs/preflight-%j.log" "$preflight" "$project"
+if [[ "$mode" == smoke ]]; then
+    printf '\nGPU preflight: waits for queue/start/completion; no training on login node.\n'
+    sbatch --wait --account="$ACCOUNT" --partition="$SBATCH_PARTITION" --gres="$SBATCH_GRES" \
+        --cpus-per-task=4 --mem=32G --time=00:20:00 --job-name=eecs542-check \
+        --output="$work/logs/preflight-%j.log" "$preflight" "$project"
+else
+    # The completed smoke was already checked above. Do not repeat GPU preflight.
+    [[ "$ENV_SCRIPT" == "$RM_ENV_SCRIPT" ]] || {
+        echo 'Pilot requires the same validated unified environment for both checkouts.' >&2; exit 1;
+    }
+    (source "$ENV_SCRIPT"; test -f "$CONDA_PREFIX/.eecs542-validated") || {
+        echo 'Unified environment validation marker missing. Complete setup_unified_env.sh first.' >&2; exit 1;
+    }
+    printf '\nReusing validated unified environment and completed smoke; no new GPU preflight.\n'
+fi
 log="$work/logs/${mode}-$(date +%Y%m%d-%H%M%S).txt"
 if [[ "$mode" == smoke ]]; then
     # Keep the one-sequence smoke workflow and latest-smoke.txt format unchanged.
@@ -102,10 +113,10 @@ if [[ "$mode" == smoke ]]; then
 else
     export WARMUP=3000
     bash great_lakes/submit_pilot_suite.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
-        "$ENV_SCRIPT" "$work/runs" 5000 6000 | tee "$log"
+        "$ENV_SCRIPT" "$work/runs" 8000 10000 | tee "$log"
 fi
 cp "$log" "$work/logs/latest-$mode.txt"
 printf '\nSubmission recorded in: %s\n' "$log"
 printf 'Monitor: squeue -u %s\n' "$USER"
 printf 'Per-job logs, models, predictions, evaluations and sweeps are under the printed run directories.\n'
-printf 'Smoke verifies one sequence. Pilot covers rotation, translation, oscillation and curved motion at 5000/6000 iterations.\n'
+printf 'Smoke verifies one sequence. Pilot covers rotation, translation, oscillation and curved motion at 8000/10000 iterations (one seed, no Hook).\n'

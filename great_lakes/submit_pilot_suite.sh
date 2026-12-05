@@ -7,7 +7,7 @@ if [[ $# -lt 5 || $# -gt 7 ]]; then
 fi
 project="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 account="$1"; d3g="$2"; rm="$3"; environment="$4"; destination="$5"
-base="${6:-5000}"; final="${7:-6000}"; warmup="${WARMUP:-3000}"
+base="${6:-8000}"; final="${7:-10000}"; warmup="${WARMUP:-3000}"
 [[ "$base" =~ ^[0-9]+$ && "$final" =~ ^[0-9]+$ && "$warmup" =~ ^[0-9]+$ ]]
 (( 0 <= warmup && warmup < base && base < final ))
 [[ -r "$d3g/train.py" && -r "$rm/rematching/arguments.conf" && -r "$environment" ]]

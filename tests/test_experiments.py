@@ -263,12 +263,12 @@ class PilotSuiteTests(unittest.TestCase):
             project = Path(__file__).resolve().parents[1]
             env = dict(os.environ)
             env.update(PATH=str(fakebin) + os.pathsep + str(Path(sys.executable).parent) +
-                       os.pathsep + env.get('PATH', ''), WARMUP='5', EVAL_SPLIT='test',
+                       os.pathsep + env.get('PATH', ''), WARMUP='3000', EVAL_SPLIT='test',
                        EECS542_TEST_CALLS=str(calls))
             env.pop('SHAPE_OF_MOTION', None)
             env.pop('RM_ENV_SCRIPT', None)
             result = subprocess.run(['bash', str(project / 'great_lakes/submit_pilot_suite.sh'),
-                'test_account', str(d3g), str(rm), str(activation), str(output), '10', '12'],
+                'test_account', str(d3g), str(rm), str(activation), str(output)],
                 env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             suite = next(output.glob('pilot_suite_*'))
@@ -292,7 +292,35 @@ class PilotSuiteTests(unittest.TestCase):
                     self.assertEqual(dependencies, expected)
                     payload = command[command.index(str(project / 'great_lakes/flow_job.sbatch')) + 1:]
                     self.assertEqual(payload[5], str(run))
-                    self.assertEqual(payload[6], '10' if stage == 2 else '12')
+                    self.assertEqual(payload[6], '8000' if stage == 2 else '10000')
+                    self.assertEqual(payload[7], '3000')
+
+
+class PilotReuseTests(unittest.TestCase):
+    def test_pilot_reuses_validated_environment_without_submitting_preflight(self):
+        import subprocess
+        script = (Path(__file__).resolve().parents[1] / 'submit_eecs542.sh').read_text()
+        start = script.index('if [[ "$mode" == smoke ]]; then\n    printf')
+        code = script[start:script.index('log="$work/logs/', start)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            activation = root / 'activate.sh'
+            activation.write_text('export CONDA_PREFIX="$(dirname "${BASH_SOURCE[0]}")"\n')
+            marker = root / '.eecs542-validated'
+            marker.touch()
+            wrapper = ('set -e; mode=pilot; ENV_SCRIPT="$1"; RM_ENV_SCRIPT="$1"; '
+                       'sbatch() { echo UNEXPECTED_GPU_SUBMISSION; return 99; }; '
+                       'source /dev/stdin')
+            result = subprocess.run(['bash', '-c', wrapper, '_', str(activation)],
+                input=code, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('no new GPU preflight', result.stdout)
+            self.assertNotIn('UNEXPECTED_GPU_SUBMISSION', result.stdout)
+            marker.unlink()
+            result = subprocess.run(['bash', '-c', wrapper, '_', str(activation)],
+                input=code, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('validation marker missing', result.stderr)
 
 
 class AdapterTests(unittest.TestCase):

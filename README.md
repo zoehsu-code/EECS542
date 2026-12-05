@@ -75,7 +75,7 @@ or compile upstream dependencies. Missing code, an incorrect D3G revision or fai
 GPU preflight stops the submission. The preflight waits for a GPU allocation and
 executes simple-knn and rasterizer forward/backward kernels, and checks LPIPS weights and CPU regression tests.
 
-After the smoke jobs finish successfully, launch the four-motion 5000/6000-iteration pilot:
+After the smoke jobs finish successfully, launch the four-motion 8000/10000-iteration pilot:
 
 ```bash
 bash submit_eecs542.sh pilot
@@ -86,7 +86,7 @@ Pilot mode first checks that all four smoke evaluations and both six-budget swee
 are complete. Smoke uses warmup/base/final iterations 5/10/12 and is a pipeline
 check, not a model-quality experiment. Pilot now generates rotation, translation,
 oscillation and curved motion, with one independent five-stage experiment per
-motion (20 training-stage jobs total, plus one shared preflight job). A teacher is
+motion (20 training-stage jobs total, no repeated smoke or GPU preflight). A teacher is
 trained separately for each motion. Each sequence uses 60 frames, seed 0 and the
 same split scheme; oscillation and circular translation use one cycle per sequence.
 The new multi-motion orchestration has been tested with simulated Slurm submission,
@@ -103,10 +103,33 @@ repository's current **committed** version into the snapshot; local uncommitted
 edits are not included. Submission output prints the exact run directory and job
 IDs. Jobs use the `spgpu` partition and explicitly request `gpu:a40:1` for both
 preflight and training. Smoke jobs request 30 minutes each; pilot jobs request
-three hours each. `EECS542_PARTITION`, `EECS542_GRES` and `EECS542_WALLTIME`
+three hours each. Pilot reuses the successful smoke outputs and the validated
+unified environment marker; it does not queue another GPU preflight.
+`EECS542_PARTITION`, `EECS542_GRES` and `EECS542_WALLTIME`
 allow explicit overrides; the selected GPU must be supported by the compiled
 CUDA extensions in both environments. Pilot runtime remains to be
 measured; a job reaching its limit will stop. Do not treat submission as completion.
+
+## Confirmed batch: four motions, one seed, 10000 iterations
+
+The agreed batch contains exactly four synthetic motions × one seed × five
+training stages = 20 jobs. It does not include Hook, DyCheck, extra frequencies
+or seed repeats. Each case uses a separately trained M3 teacher at iteration
+8000; M1/M2 reach 10000, and M3/M4 continue from the same case's teacher to
+10000. Warmup remains 3000. The FM continuation budget is therefore 2000 steps.
+Every final method gets image/motion evaluation, and M3/M4 get all six solver
+budgets automatically; these inference budgets do not retrain the models.
+
+```bash
+git pull --ff-only origin feature/local-fm-evaluation
+bash submit_eecs542.sh pilot
+```
+
+This command reuses completed smoke output and the unified environment validation
+marker, with no new smoke or GPU preflight job. An absent marker or incomplete
+smoke fails before training submission. Already submitted older runs are not
+cancelled or changed, so check the queue before submitting this batch again.
+One seed provides a first comparison, without a claim about seed-to-seed variance.
 
 ## Four-motion pilot outputs
 
@@ -224,7 +247,7 @@ source "$ENV_SCRIPT"
 python flow_matched/check.py
 python experiments/generate_spotted_sphere.py "$SCRATCH/eecs542_sphere"
 bash great_lakes/submit_flow.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
-  "$ENV_SCRIPT" "$SCRATCH/eecs542_sphere" "$SCRATCH/eecs542_runs" 5000 6000
+  "$ENV_SCRIPT" "$SCRATCH/eecs542_sphere" "$SCRATCH/eecs542_runs" 8000 10000
 ```
 
 The submitter stages each dataset under a fresh run directory. M1 prepares the shared initial point cloud. M2 and the M3 teacher depend on M1, and final M3/M4 depend on the teacher. Each final method gets the same total number of training iterations. A short smoke run can use `WARMUP=5` and base/final iterations `10 12` to exercise the pipeline before the 5K/6K pilot. Set `ODE_WIDTH`, `ODE_INTERVALS` and `FM_WEIGHT` before submission if needed. For M2, leave the official config in place or supply the exact config used on Great Lakes via `RM_CONFIG=/absolute/path/to/arguments.conf`. The run archives the effective file and checkout revision. The default released config observed during implementation uses `P1_P4`; inspect your archived `rematching.conf` before reporting the prior.
@@ -249,17 +272,17 @@ python experiments/generate_spotted_sphere.py "$SCRATCH/sphere_f4" --motion osci
 
 For the commands below, set `DATA` to the prepared dataset and `RUN` to a fresh
 experiment directory. Set `D3G_CHECKOUT`, `RM_CHECKOUT` and `ENV_SCRIPT` as in
-the Great Lakes setup. The 5000/6000 iteration values are pilot settings.
+the Great Lakes setup. The 8000/10000 iteration values are pilot settings.
 
 ```bash
 source "$ENV_SCRIPT"
-python flow_matched/train.py m1 "$D3G_CHECKOUT" "$DATA" "$RUN/m1" --iterations 6000
+python flow_matched/train.py m1 "$D3G_CHECKOUT" "$DATA" "$RUN/m1" --iterations 10000
 # Use RM_ENV_SCRIPT here if M2 requires its own environment.
-python flow_matched/train.py m2 "$RM_CHECKOUT" "$DATA" "$RUN/m2" --iterations 6000
-python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/teacher" --iterations 5000
-python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/m3" --iterations 6000 --base-run "$RUN/teacher"
-python flow_matched/train.py m4 "$D3G_CHECKOUT" "$DATA" "$RUN/m4" --iterations 6000 --base-run "$RUN/teacher"
-python flow_matched/predict.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/prediction" --iteration 6000 --diagnostics
+python flow_matched/train.py m2 "$RM_CHECKOUT" "$DATA" "$RUN/m2" --iterations 10000
+python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/teacher" --iterations 8000
+python flow_matched/train.py m3 "$D3G_CHECKOUT" "$DATA" "$RUN/m3" --iterations 10000 --base-run "$RUN/teacher"
+python flow_matched/train.py m4 "$D3G_CHECKOUT" "$DATA" "$RUN/m4" --iterations 10000 --base-run "$RUN/teacher"
+python flow_matched/predict.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/prediction" --iteration 10000 --diagnostics
 python flow_matched/evaluate.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4/prediction" "$RUN/m4/evaluation"
 ```
 
@@ -283,9 +306,9 @@ only and do not change checkpoint weights.
 ```bash
 # Run once for each trained m3 and m4 branch, using separate fresh outputs.
 python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m3" "$RUN/m3/sweep" \
-  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+  --iteration 10000 --split test --solver euler --steps 1 2 5 10 20 50
 python flow_matched/sweep.py "$D3G_CHECKOUT" "$DATA" "$RUN/m4" "$RUN/m4/sweep" \
-  --iteration 6000 --split test --solver euler --steps 1 2 5 10 20 50
+  --iteration 10000 --split test --solver euler --steps 1 2 5 10 20 50
 ```
 
 `great_lakes/flow_job.sbatch` now performs these sweeps for M3/M4 on the standard
