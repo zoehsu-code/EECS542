@@ -1,5 +1,6 @@
 """CPU regression tests; no rasterizer, external datasets, or LPIPS downloads."""
 import math
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import sys
@@ -323,6 +324,24 @@ class PilotReuseTests(unittest.TestCase):
             self.assertIn('validation marker missing', result.stderr)
 
 
+@contextmanager
+def attribute_modules(modules):
+    # patch.dict(sys.modules) restores the entire registry, removing unrelated
+    # modules lazily imported by modern torch.assert_close inside this scope.
+    # Native Torch libraries survive that removal and cannot be registered twice.
+    missing = object()
+    previous = {name: sys.modules.get(name, missing) for name in modules}
+    sys.modules.update(modules)
+    try:
+        yield
+    finally:
+        for name, value in previous.items():
+            if value is missing:
+                sys.modules.pop(name, None)
+            else:
+                sys.modules[name] = value
+
+
 class AttributeExportTests(unittest.TestCase):
     def test_explicit_signed_attributes_and_motion_bypass_ignored_rgb_override(self):
         from predict import attributes, sample_pixels
@@ -350,10 +369,15 @@ class AttributeExportTests(unittest.TestCase):
         camera = SimpleNamespace(image_height=2, image_width=2, FoVx=1., FoVy=1.,
             world_view_transform=torch.eye(4), full_proj_transform=torch.eye(4), camera_center=torch.zeros(3))
         pipe = SimpleNamespace(debug=False, compute_cov3D_python=False)
-        with mock.patch.dict(sys.modules, {'diff_gaussian_rasterization': module, 'gaussian_renderer': upstream}):
+        with attribute_modules({'diff_gaussian_rasterization': module, 'gaussian_renderer': upstream}):
             alpha = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), torch.ones(2, 3))
             signed = torch.tensor([-2., .25, 1.5])
             image = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), signed.expand(2, 3))
+            # Emulate an unrelated lazy import performed by torch assertions.
+            lazy_name = '_eecs542_lazy_import_regression'
+            self.addCleanup(sys.modules.pop, lazy_name, None)
+            lazy_module = SimpleNamespace()
+            sys.modules[lazy_name] = lazy_module
             torch.testing.assert_close(image, alpha * signed[:, None, None])
             before = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), cloud.get_xyz)
             shift = torch.tensor([.7, -.4, .2])
@@ -363,6 +387,7 @@ class AttributeExportTests(unittest.TestCase):
             torch.testing.assert_close(actual_shift, shift)
             pipe.compute_cov3D_python = True
             attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), cloud.get_xyz)
+        self.assertIs(sys.modules[lazy_name], lazy_module)
         ignored_override.assert_not_called()
         self.assertIsNone(calls[-1]['scales'])
         self.assertIsNone(calls[-1]['rotations'])
