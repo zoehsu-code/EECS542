@@ -6,6 +6,11 @@ work="${EECS542_SCRATCH:-/scratch/cse584w26_class_root/cse584w26_class/$USER}/ee
 source "$work/config/environments.sh"
 if [[ "${1:-}" == --worker ]]; then
     suite="$2"
+    # Slurm executes a spool copy; BASH_SOURCE is not the checkout location.
+    project="${3:?Missing immutable project directory}"
+    [[ -r "$project/flow_matched/reevaluate_motion.py" ]] || {
+        echo "Project snapshot missing: $project" >&2; exit 1;
+    }
     source "$ENV_SCRIPT"
     cd "$project"
     python flow_matched/check_cuda.py "$D3G_CHECKOUT"
@@ -17,7 +22,10 @@ if [[ "${1:-}" == --worker ]]; then
             python flow_matched/reevaluate_motion.py "$checkout" "$run/data" "$run/$method" "$run/$method/motion_fix_v2"
         done
     done < "$suite/runs.tsv"
-    mapfile -t runs < <(tail -n +2 "$suite/runs.tsv" | cut -f2)
+    runs=()
+    while IFS=$'\t' read -r motion run; do
+        [[ "$motion" == motion ]] || runs+=("$run")
+    done < "$suite/runs.tsv"
     python flow_matched/summarize.py "${runs[@]}" --output "$suite/motion_fix_v2_summary" --plots
     exit
 fi
@@ -46,5 +54,5 @@ git -C "$snapshot" checkout --detach "$(git -C "$project" rev-parse HEAD)"
 job=$(sbatch --parsable --account="${EECS542_ACCOUNT:-cse584w26_class}" --partition=spgpu \
     --gres=gpu:a40:1 --cpus-per-task=4 --mem=32G --time=02:00:00 \
     --job-name=eecs542-motion-fix --output="$suite/motion-fix-%j.log" \
-    "$snapshot/great_lakes/reevaluate_motion.sh" --worker "$suite")
+    "$snapshot/great_lakes/reevaluate_motion.sh" --worker "$suite" "$snapshot")
 printf 'Evaluation-only job: %s\nLog: %s/motion-fix-%s.log\nSummary: %s/motion_fix_v2_summary/metrics.csv\n' "$job" "$suite" "$job" "$suite"
