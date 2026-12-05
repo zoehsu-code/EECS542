@@ -499,3 +499,24 @@ proof that color or scale changes explain the reconstruction. These plots do not
 independently verify the exporter, camera conventions, or true 3D identifiability.
 Use the original binding errors and numerical reference convergence differences
 when interpreting results. Training stage timings exclude the shared teacher cost.
+
+## Dynamic reconstruction videos from existing test predictions
+
+```bash
+bash great_lakes/make_videos.sh
+# Optional: bash great_lakes/make_videos.sh /absolute/pilot_suite /absolute/new_video_directory
+```
+
+CPU-only encoding uses the existing shared environment's Pillow and
+imageio-ffmpeg packages. For each motion the printed output directory contains
+`comparison.mp4` (GT/M1/M2/M3/M4 side by side), `comparison.gif`, and individual
+`gt.mp4`, `m1.mp4` through `m4.mp4`. Frames are synchronized by recorded frame
+identity and timestamp, not export order. Comparison videos label the method,
+checkpoint iteration, and normalized time. `manifest.json` records the sources.
+
+These videos use the 19 existing held-out test frames, without interpolation or
+new rendering. They show the current trained reconstruction, not a denser
+continuous-time evaluation. Playback defaults to 10 FPS (`VIDEO_FPS=5 bash
+great_lakes/make_videos.sh` for slower playback); this is not inference FPS.
+The jump on replay is a sequence boundary, not a measured temporal artifact.
+Original model outputs are preserved. Output directories must be new.
