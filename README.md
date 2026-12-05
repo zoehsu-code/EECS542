@@ -471,3 +471,31 @@ future jobs. Do not remove the overlay directory while it is in use. Build
 logs are `$SCRATCH/eecs542/logs/build-rasterizers-JOBID.log`. Actual remote
 compilation and successful GPU validation are still required; syntax checks
 alone cannot establish that a build works.
+
+## Inspect the completed pilot without additional GPU jobs
+
+After motion correction completes, generate a CPU-only report from saved files:
+
+```bash
+git pull --ff-only origin feature/local-fm-evaluation
+bash great_lakes/report_results.sh
+# Optional explicit paths:
+# bash great_lakes/report_results.sh /absolute/pilot_suite_directory /absolute/new_report_directory
+```
+
+The command prints the report directory. It includes:
+
+- `standard_metrics.csv`: reconstruction, motion, recorded solver/timing and stage training metrics.
+- `budgets.csv`: all corrected Euler budgets for M3/M4 across the suite, including SSIM, LPIPS, NFE, inference time, integration and reference convergence errors.
+- `motion_diagnostics.csv`: predicted/GT displacement RMS, their ratio, and a static-motion EPE baseline on exactly the same visible landmark pairs.
+- `MOTION_trajectories.png`: M1–M4 predicted and GT XYZ displacement, relative to each model's recorded reference.
+- `MOTION_images.png`: existing GT and M1–M4 RGB predictions at three matched test frames.
+- `MOTION_budgets.png`: six panels comparing PSNR, LPIPS, motion errors, numerical integration errors and inference time against measured NFE.
+
+This reads existing results; it does not train, re-render, or submit jobs. It requires
+NumPy, Pillow and Matplotlib in the configured environment. Output directories must
+be new. A low motion amplitude ratio is a diagnostic of the queried tracks, not
+proof that color or scale changes explain the reconstruction. These plots do not
+independently verify the exporter, camera conventions, or true 3D identifiability.
+Use the original binding errors and numerical reference convergence differences
+when interpreting results. Training stage timings exclude the shared teacher cost.
