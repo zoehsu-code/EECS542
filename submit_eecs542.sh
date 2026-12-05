@@ -91,23 +91,21 @@ printf '\nGPU preflight: waits for queue/start/completion; no training on login 
 sbatch --wait --account="$ACCOUNT" --partition="$SBATCH_PARTITION" --gres="$SBATCH_GRES" \
     --cpus-per-task=4 --mem=32G --time=00:20:00 --job-name=eecs542-check \
     --output="$work/logs/preflight-%j.log" "$preflight" "$project"
-# Use a fresh dataset per submission to avoid concurrent modification.
-data="$(mktemp -d "$work/data/sphere_XXXXXXXX")"
-# The generator requires a destination that does not yet exist.
-data="$data/scene"
-(source "$ENV_SCRIPT"; python experiments/generate_spotted_sphere.py "$data" --motion rotation --frames 60)
+log="$work/logs/${mode}-$(date +%Y%m%d-%H%M%S).txt"
 if [[ "$mode" == smoke ]]; then
+    # Keep the one-sequence smoke workflow and latest-smoke.txt format unchanged.
+    data="$(mktemp -d "$work/data/sphere_XXXXXXXX")/scene"
+    (source "$ENV_SCRIPT"; python experiments/generate_spotted_sphere.py "$data" --motion rotation --frames 60)
     export WARMUP=5
-    base_iterations=10; final_iterations=12
+    bash great_lakes/submit_flow.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
+        "$ENV_SCRIPT" "$data" "$work/runs" 10 12 | tee "$log"
 else
     export WARMUP=3000
-    base_iterations=5000; final_iterations=6000
+    bash great_lakes/submit_pilot_suite.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
+        "$ENV_SCRIPT" "$work/runs" 5000 6000 | tee "$log"
 fi
-log="$work/logs/${mode}-$(date +%Y%m%d-%H%M%S).txt"
-bash great_lakes/submit_flow.sh "$ACCOUNT" "$D3G_CHECKOUT" "$RM_CHECKOUT" \
-    "$ENV_SCRIPT" "$data" "$work/runs" "$base_iterations" "$final_iterations" | tee "$log"
 cp "$log" "$work/logs/latest-$mode.txt"
 printf '\nSubmission recorded in: %s\n' "$log"
 printf 'Monitor: squeue -u %s\n' "$USER"
-printf 'Per-job logs, models, predictions, evaluations and sweeps are under the printed run directory.\n'
-printf 'Smoke verifies plumbing only. Pilot is a 5000/6000-iteration initial experiment, not a converged result.\n'
+printf 'Per-job logs, models, predictions, evaluations and sweeps are under the printed run directories.\n'
+printf 'Smoke verifies one sequence. Pilot covers rotation, translation, oscillation and curved motion at 5000/6000 iterations.\n'

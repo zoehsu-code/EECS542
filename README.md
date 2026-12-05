@@ -75,7 +75,7 @@ or compile upstream dependencies. Missing code, an incorrect D3G revision or fai
 GPU preflight stops the submission. The preflight waits for a GPU allocation and
 executes simple-knn and rasterizer forward/backward kernels, and checks LPIPS weights and CPU regression tests.
 
-After the smoke jobs finish successfully, launch the 5000/6000-iteration pilot:
+After the smoke jobs finish successfully, launch the four-motion 5000/6000-iteration pilot:
 
 ```bash
 bash submit_eecs542.sh pilot
@@ -84,8 +84,13 @@ squeue -u "$USER"
 
 Pilot mode first checks that all four smoke evaluations and both six-budget sweeps
 are complete. Smoke uses warmup/base/final iterations 5/10/12 and is a pipeline
-check, not a model-quality experiment. Neither command has been run on Great Lakes
-by this implementation.
+check, not a model-quality experiment. Pilot now generates rotation, translation,
+oscillation and curved motion, with one independent five-stage experiment per
+motion (20 training-stage jobs total, plus one shared preflight job). A teacher is
+trained separately for each motion. Each sequence uses 60 frames, seed 0 and the
+same split scheme; oscillation and circular translation use one cycle per sequence.
+The new multi-motion orchestration has been tested with simulated Slurm submission,
+not run on Great Lakes by the assistant.
 
 By default the account is `cse584w26_class` and the personal Scratch directory is
 `/scratch/cse584w26_class_root/cse584w26_class/$USER`. That directory must already
@@ -102,6 +107,51 @@ three hours each. `EECS542_PARTITION`, `EECS542_GRES` and `EECS542_WALLTIME`
 allow explicit overrides; the selected GPU must be supported by the compiled
 CUDA extensions in both environments. Pilot runtime remains to be
 measured; a job reaching its limit will stop. Do not treat submission as completion.
+
+## Four-motion pilot outputs
+
+The pilot prints `Suite directory:` and creates a fresh directory such as:
+
+```text
+$SCRATCH/eecs542/runs/pilot_suite_XXXXXXXX/
+├── suite.json                 # planned motions, training budgets and solver steps
+├── runs.tsv                   # motion → actual run directory
+├── datasets/
+│   ├── rotation/
+│   ├── translation/
+│   ├── oscillation/
+│   └── curved/
+├── rotation/flow_XXXXXXXX/     # m1, m2, teacher, m3, m4 and jobs.tsv
+├── translation/flow_XXXXXXXX/
+├── oscillation/flow_XXXXXXXX/
+└── curved/flow_XXXXXXXX/
+```
+
+Rotation is self-rotation around the fixed sphere center. Translation moves the
+center along a straight line. Oscillation moves the center back and forth.
+Curved motion moves the center around a circle in the XY plane without self-rotation.
+Every case runs the same reconstruction/motion evaluation and both ODE solver
+sweeps. Models and GT remain separate across cases. Each case has a `submission.txt`
+log; `runs.tsv` preserves all fully submitted cases if a later submission fails.
+A failed submission stops further cases and does not automatically retry or
+cancel jobs already submitted; inspect their individual `jobs.tsv` files first.
+Existing single-sequence runs are never overwritten or automatically cancelled.
+
+After all jobs have completed, summarize all four cases (run from the repository
+root in the shared environment):
+
+```bash
+ROOT=/scratch/cse584w26_class_root/cse584w26_class/$USER/eecs542
+SUITE=$(awk '/^Suite directory: / {print $3; exit}' "$ROOT/logs/latest-pilot.txt")
+source great_lakes/unified_env.sh
+mapfile -t RUNS < <(tail -n +2 "$SUITE/runs.tsv" | cut -f2)
+python flow_matched/summarize.py "${RUNS[@]}" --output "$SUITE/tables" --plots
+```
+
+Each method retains its own evaluation files; each M3/M4 has `sweep/budgets.csv`.
+The suite remains a one-seed pilot, not a claim of convergence or statistical
+significance. Older single-rotation pilot commands submitted before this change
+continue their original scope; pulling new code does not modify queued jobs.
 
 ## Alternative: existing separate Great Lakes environments
 
@@ -139,10 +189,10 @@ a separate environment. The new GPU preflight itself still needs remote executio
 
 | Data | Available evaluation | Included by the one-command launcher? |
 | --- | --- | --- |
-| Generated spotted sphere, rotation | RGB plus four fixed-ID metric 3D landmarks per frame | Yes, both smoke and pilot currently use this one sequence |
-| Generated sphere, translation | Same metrics | Generator supports it; submit separately |
-| Generated sphere, oscillation | Same metrics; configurable frequency | Generator supports it; submit separately |
-| Generated sphere, curved motion | Same metrics; configurable frequency | Generator supports it; submit separately |
+| Generated spotted sphere, rotation | RGB plus four fixed-ID metric 3D landmarks per frame | Yes: smoke and pilot |
+| Generated sphere, translation | Same metrics | Yes: pilot |
+| Generated sphere, oscillation | Same metrics; configurable frequency | Yes: pilot at frequency 1 |
+| Generated sphere, curved motion | Same metrics; configurable frequency | Yes: pilot at frequency 1 |
 | Existing Hook scene | Held-out RGB; GT 3D motion only if separately supplied in the expected format | Not downloaded or submitted by the launcher; use the standalone workflow |
 | Preprocessed DyCheck/iPhone scene | Separate official RGB/keypoint evaluator | Adapter only; requires external preprocessed files, Shape of Motion checkout and GPU verification |
 
@@ -155,10 +205,10 @@ not dense scene motion; single-view geometry and reference-binding ambiguity
 limit what this experiment alone can establish. No full D-NeRF or DyCheck dataset
 is bundled in this repository. The launcher generates sphere data locally.
 
-The current pilot is one seed and one rotational sphere sequence, not a completed
-multi-scene benchmark. Use the generator plus standalone submitter for additional
-motions/frequencies or an existing Hook scene. Do not report other scenes as run
-unless their own jobs and evaluations have actually completed.
+The current pilot plans all four motion types with one seed each. Additional
+frequencies, repeated seeds, Hook and DyCheck are not automatically included.
+Use the generator plus standalone submitter for additional frequencies or an
+existing Hook scene. Submission plans are not completed benchmark results.
 
 ## Great Lakes
 

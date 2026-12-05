@@ -232,6 +232,69 @@ class RasterizerInterfaceTests(unittest.TestCase):
         require_rasterizer_interface(SimpleNamespace(GaussianRasterizer=PinnedRasterizer))
 
 
+class PilotSuiteTests(unittest.TestCase):
+    def test_four_motions_have_separate_teacher_dependency_graphs(self):
+        import csv
+        import json
+        import subprocess
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fakebin = root / 'bin'
+            fakebin.mkdir()
+            calls = root / 'calls.json'
+            sbatch = fakebin / 'sbatch'
+            sbatch.write_text('#!' + sys.executable + '\n' +
+                'import json, os, sys\n' +
+                'from pathlib import Path\n' +
+                'path = Path(os.environ["EECS542_TEST_CALLS"])\n' +
+                'rows = json.loads(path.read_text()) if path.exists() else []\n' +
+                'rows.append(sys.argv[1:])\n' +
+                'path.write_text(json.dumps(rows))\n' +
+                'print(1000 + len(rows))\n')
+            sbatch.chmod(0o755)
+            d3g, rm = root / 'd3g', root / 'rm'
+            d3g.mkdir()
+            (rm / 'rematching').mkdir(parents=True)
+            (d3g / 'train.py').touch()
+            (rm / 'rematching/arguments.conf').touch()
+            activation = root / 'activate.sh'
+            activation.write_text('# Test environment already active.\n')
+            output = root / 'runs'
+            project = Path(__file__).resolve().parents[1]
+            env = dict(os.environ)
+            env.update(PATH=str(fakebin) + os.pathsep + str(Path(sys.executable).parent) +
+                       os.pathsep + env.get('PATH', ''), WARMUP='5', EVAL_SPLIT='test',
+                       EECS542_TEST_CALLS=str(calls))
+            env.pop('SHAPE_OF_MOTION', None)
+            env.pop('RM_ENV_SCRIPT', None)
+            result = subprocess.run(['bash', str(project / 'great_lakes/submit_pilot_suite.sh'),
+                'test_account', str(d3g), str(rm), str(activation), str(output), '10', '12'],
+                env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            suite = next(output.glob('pilot_suite_*'))
+            with (suite / 'runs.tsv').open() as file:
+                rows = list(csv.DictReader(file, delimiter='\t'))
+            motions = ['rotation', 'translation', 'oscillation', 'curved']
+            self.assertEqual([row['motion'] for row in rows], motions)
+            commands = json.loads(calls.read_text())
+            self.assertEqual(len(commands), 20)
+            for index, row in enumerate(rows):
+                run = Path(row['run_directory'])
+                jobs = [line.split() for line in (run / 'jobs.tsv').read_text().splitlines()]
+                self.assertEqual([job[0] for job in jobs], ['m1', 'm2', 'teacher', 'm3', 'm4'])
+                motion = json.loads((run / 'data/motion.json').read_text())
+                self.assertEqual(motion['motion'], row['motion'])
+                self.assertEqual(motion['frames'], 60)
+                for stage, command in enumerate(commands[index*5:index*5+5]):
+                    dependencies = [arg for arg in command if arg.startswith('--dependency=')]
+                    expected = [] if stage == 0 else ['--dependency=afterok:' +
+                               jobs[0 if stage in (1, 2) else 2][1]]
+                    self.assertEqual(dependencies, expected)
+                    payload = command[command.index(str(project / 'great_lakes/flow_job.sbatch')) + 1:]
+                    self.assertEqual(payload[5], str(run))
+                    self.assertEqual(payload[6], '10' if stage == 2 else '12')
+
+
 class AdapterTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('D3G_CHECKOUT'), 'set D3G_CHECKOUT to validate pinned upstream adapter')
     def test_pinned_training_source(self):
