@@ -8,6 +8,13 @@
 set -eo pipefail
 project="$1"; method="$2"; checkout="$3"; env="$4"; data="$5"; root="$6"
 iterations="$7"; warmup="$8"; split="$9"; shape="${10}"; source_data="${11}"
+if [[ "$method" == teacher_m3 ]]; then
+    # One allocation: shared teacher first, then the unregularized continuation.
+    bash "$project/great_lakes/flow_job.sbatch" "$project" teacher "$checkout" "$env" "$data" "$root" \
+        "${TEACHER_ITERATIONS:?Missing teacher iteration budget}" "$warmup" "$split" "$shape" "$source_data"
+    exec bash "$project/great_lakes/flow_job.sbatch" "$project" m3 "$checkout" "$env" "$data" "$root" \
+        "$iterations" "$warmup" "$split" "$shape" "$source_data"
+fi
 source "$env"
 set -u
 export PYTHONUNBUFFERED=1

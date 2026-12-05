@@ -53,6 +53,13 @@ submit() {
 }
 
 # In ODE-only runs the teacher initializes points3d.ply before either branch.
+if [[ "${ODE_ONLY:-0}" == 1 && "${ODE_TWO_JOBS:-0}" == 1 ]]; then
+    export TEACHER_ITERATIONS="$base"
+    first="$(submit teacher_m3 "$d3g" "$environment" "$final" '')"
+    second="$(submit m4 "$d3g" "$environment" "$final" "$first")"
+    printf 'Teacher + M3: %s\nM4: %s\n' "$first" "$second"
+    exit 0
+fi
 if [[ "${ODE_ONLY:-0}" == 1 ]]; then
     teacher="$(submit teacher "$d3g" "$environment" "$base" '')"
     m3="$(submit m3 "$d3g" "$environment" "$final" "$teacher")"

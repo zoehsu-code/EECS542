@@ -530,18 +530,18 @@ bash great_lakes/submit_hook_ode.sh
 
 The default input is `/home/$USER/Deformable-3D-Gaussians/data/hook`.
 This uses saved Great Lakes environment configuration and an immutable project
-snapshot, submits only three GPU jobs, and does not submit M1/M2 or smoke jobs:
+snapshot, submits only two GPU jobs, and does not submit M1/M2 or smoke jobs:
 ODE teacher to 30,000 iterations, then independent M3 and M4 continuations to
-40,000 cumulative iterations (10,000 additional each). Both depend on successful
-teacher completion. The teacher initializes the run-local point cloud before
+40,000 cumulative iterations (10,000 additional each). The first job trains the teacher then M3; the second trains M4 from the same
+teacher and depends on successful completion of the first job. The teacher initializes the run-local point cloud before
 branches start. Standard reconstruction evaluation and six Euler budgets follow
 each branch. Hook does not provide our synthetic landmark GT, so GT 3D motion
-metrics are unavailable. Hook requests eight hours per job via an explicit sbatch override; actual
+metrics are unavailable. Hook requests eight hours per job (the first job shares that limit across teacher, M3 and evaluation) via an explicit sbatch override; actual
 runtime is not yet measured. Set HOOK_TIME_LIMIT to override this request if
 your account has a different limit. Other submit_flow callers retain three hours
 unless FLOW_TIME_LIMIT is set. This does not add automatic recovery from timeout.
 
-`logs/latest-hook-ode.txt` records the new run directory and three job IDs.
+`logs/latest-hook-ode.txt` records the new run directory and two job IDs.
 The original dataset and historical baseline outputs are retained. Existing
 baseline runs are not automatically discovered or declared comparable: confirm
 train/test split, resolution, iteration budget, renderer and other settings

@@ -42,3 +42,18 @@ class ODEOnlySubmissionTests(unittest.TestCase):
             run = next((root / 'runs').iterdir())
             self.assertEqual([r.split()[0] for r in (run/'jobs.tsv').read_text().splitlines()],
                              ['teacher', 'm3', 'm4'])
+            log.unlink()
+            result = subprocess.run(['bash', str(project / 'great_lakes/submit_flow.sh'),
+                'test_account', str(checkout), str(checkout), str(activation),
+                str(dataset), str(root / 'two_runs'), '30000', '40000'],
+                env=dict(os.environ, ODE_ONLY='1', ODE_TWO_JOBS='1', FLOW_TIME_LIMIT='08:00:00',
+                         PATH=str(binary)+':'+os.environ['PATH'], MOCK_LOG=str(log)),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            rows = log.read_text().splitlines()
+            self.assertEqual(len(rows), 2)
+            self.assertIn(' teacher_m3 ', rows[0])
+            self.assertNotIn('--dependency', rows[0])
+            self.assertIn(' m4 ', rows[1])
+            self.assertIn('--dependency=afterok:701', rows[1])
+            self.assertTrue(all('--time=08:00:00' in row for row in rows))

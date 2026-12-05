@@ -14,7 +14,7 @@ mkdir -p "$work/code" "$work/logs" "$work/runs/hook"
 snapshot="$(mktemp -d "$work/code/hook_ode_XXXXXXXX")"
 git clone --no-hardlinks "$project" "$snapshot"
 git -C "$snapshot" checkout --detach "$(git -C "$project" rev-parse HEAD)"
-export ODE_ONLY=1 WARMUP=3000 EVAL_SPLIT=test SOLVER_SWEEP=1
+export ODE_ONLY=1 ODE_TWO_JOBS=1 WARMUP=3000 EVAL_SPLIT=test SOLVER_SWEEP=1
 export FLOW_TIME_LIMIT="${HOOK_TIME_LIMIT:-08:00:00}"
 unset SHAPE_OF_MOTION
 log="$work/logs/hook-ode-$(date +%Y%m%d-%H%M%S).txt"
@@ -22,4 +22,4 @@ log="$work/logs/hook-ode-$(date +%Y%m%d-%H%M%S).txt"
 bash "$snapshot/great_lakes/submit_flow.sh" "${EECS542_ACCOUNT:-cse584w26_class}" \
     "$D3G_CHECKOUT" "$D3G_CHECKOUT" "$ENV_SCRIPT" "$dataset" "$work/runs/hook" 30000 40000 | tee "$log"
 cp "$log" "$work/logs/latest-hook-ode.txt"
-printf 'Submission log: %s\nOnly teacher/M3/M4 submitted. No new baseline or smoke jobs.\n' "$log"
+printf 'Submission log: %s\nTwo jobs: teacher+M3, then M4. No new baseline or smoke jobs.\n' "$log"
