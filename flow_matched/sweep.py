@@ -25,7 +25,15 @@ def main():
     metadata = read(args.run / "run.json")
     if metadata["method"] not in ("m3", "m4") or not (args.run / "ode.json").is_file():
         parser.error("Sweep requires a trained ODE run.")
-    args.output.mkdir(parents=True, exist_ok=False)
+    args.output.mkdir(parents=True, exist_ok=True)
+    specification = {'iteration': args.iteration, 'split': args.split, 'solver': args.solver,
+                     'steps': args.steps, 'reference_steps': args.reference_steps,
+                     'reference_samples': args.reference_samples, 'timing_repeats': args.timing_repeats}
+    specification_file = args.output / 'sweep.json'
+    if specification_file.is_file() and read(specification_file) != specification:
+        parser.error('Existing sweep has different settings; use a new output directory.')
+    from recovery import atomic_json
+    atomic_json(specification_file, specification)
     scripts = Path(__file__).resolve().parent
     fields = ["method", "solver", "steps", "split", "psnr_db", "ssim", "lpips_vgg", "3d_epe",
               "displacement_3d_epe", "trajectory_rmse", "velocity_rmse", "mean_nfe",
@@ -37,14 +45,21 @@ def main():
         for steps in args.steps:
             destination = args.output / f"{args.solver}_{steps:03d}"
             prediction, evaluation = destination / "prediction", destination / "evaluation"
-            subprocess.run([sys.executable, str(scripts / "predict.py"), str(args.checkout),
-                str(args.dataset), str(args.run), str(prediction), "--iteration", str(args.iteration),
-                "--split", args.split, "--solver", args.solver, "--steps", str(steps),
-                "--reference-steps", str(args.reference_steps), "--reference-samples", str(args.reference_samples),
-                "--timing-repeats", str(args.timing_repeats)], check=True)
-            subprocess.run([sys.executable, str(scripts / "evaluate.py"), str(args.checkout),
-                str(args.dataset), str(prediction), str(evaluation)], check=True)
+            from evaluate_existing import archive, completed_metrics
+            if completed_metrics(evaluation / 'metrics.json') is None:
+                archive(destination)
+                subprocess.run([sys.executable, str(scripts / "predict.py"), str(args.checkout),
+                    str(args.dataset), str(args.run), str(prediction), "--iteration", str(args.iteration),
+                    "--split", args.split, "--solver", args.solver, "--steps", str(steps),
+                    "--reference-steps", str(args.reference_steps), "--reference-samples", str(args.reference_samples),
+                    "--timing-repeats", str(args.timing_repeats)], check=True)
+                subprocess.run([sys.executable, str(scripts / "evaluate.py"), str(args.checkout),
+                    str(args.dataset), str(prediction), str(evaluation)], check=True)
             metrics = read(evaluation / "metrics.json")
+            settings = metrics['efficiency']['solver_config']
+            if (metrics['iteration'] != args.iteration or metrics['split'] != args.split
+                    or settings['method'] != args.solver or settings['intervals'] != steps):
+                raise ValueError('Existing budget uses different checkpoint/split/solver settings')
             writer.writerow({**metrics, **metrics["efficiency"], "method": metadata["method"],
                              "solver": args.solver, "steps": steps})
             file.flush()

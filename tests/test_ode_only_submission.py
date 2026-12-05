@@ -57,3 +57,19 @@ class ODEOnlySubmissionTests(unittest.TestCase):
             self.assertIn(' m4 ', rows[1])
             self.assertIn('--dependency=afterok:701', rows[1])
             self.assertTrue(all('--time=08:00:00' in row for row in rows))
+
+            # Re-submit into the SAME run, preserving data and prior job records.
+            two_run = next((root / 'two_runs').iterdir())
+            self.assertTrue((two_run / 'launch.env').is_file())
+            (two_run / 'data/retained_marker').touch()
+            log.unlink()
+            result = subprocess.run(['bash', str(project / 'great_lakes/submit_flow.sh'),
+                'test_account', str(checkout), str(checkout), str(activation),
+                str(dataset), str(root / 'two_runs'), '30000', '40000'],
+                env=dict(os.environ, ODE_ONLY='1', ODE_TWO_JOBS='1', RESUME_RUN=str(two_run),
+                         FLOW_TIME_LIMIT='08:00:00', PATH=str(binary)+':'+os.environ['PATH'], MOCK_LOG=str(log)),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(len(list((root / 'two_runs').iterdir())), 1)
+            self.assertTrue((two_run / 'data/retained_marker').exists())
+            self.assertEqual(len((two_run / 'jobs.tsv').read_text().splitlines()), 4)

@@ -402,7 +402,7 @@ class AdapterTests(unittest.TestCase):
         changed = controlled_source(source)
         compile(changed, 'patched_train.py', 'exec')
         self.assertIn('experiment.loss(loss, gaussians, deform)', changed)
-        self.assertIn('experiment.restore(dataset, gaussians, deform, scene)', changed)
+        self.assertIn('experiment.restore(dataset, gaussians, deform, scene, opt)', changed)
         self.assertLess(changed.index('gaussians.optimizer.step()'), changed.index('experiment.save('))
 
 

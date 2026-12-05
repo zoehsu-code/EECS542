@@ -36,7 +36,12 @@ if [[ "$method" == teacher ]]; then
     options+=(--width "${ODE_WIDTH:-64}" --intervals "${ODE_INTERVALS:-8}")
 fi
 trap 'echo "Stage failed: $method ($root)" >&2' ERR
-python flow_matched/train.py "$train_method" "$checkout" "$data" "$root/$method" \
+trainer=flow_matched/train.py
+if [[ "$train_method" == m3 || "$train_method" == m4 ]]; then
+    trainer=flow_matched/resume_stage.py
+    options+=(--checkpoint-every "${CHECKPOINT_EVERY:-1000}")
+fi
+python "$trainer" "$train_method" "$checkout" "$data" "$root/$method" \
     --iterations "$iterations" --warmup "$warmup" "${options[@]}"
 if [[ "$method" == teacher ]]; then exit 0; fi
 if [[ -n "$shape" ]]; then
@@ -48,9 +53,8 @@ if [[ -n "$shape" ]]; then
             --data_dir "$source_data" --result_dir "$root/$method" --seq_names "$(basename "$source_data")"
     ) | tee "$root/$method/metrics.txt"
 else
-    python flow_matched/predict.py "$checkout" "$data" "$root/$method" "$root/$method/prediction" \
-        --iteration "$iterations" --split "$split" --diagnostics
-    python flow_matched/evaluate.py "$checkout" "$data" "$root/$method/prediction" "$root/$method/evaluation"
+    python flow_matched/evaluate_existing.py "$checkout" "$data" "$root/$method" \
+        --iteration "$iterations" --split "$split"
 fi
 
 # Fixed budgets evaluate existing weights only; no retraining and no GT FM targets.

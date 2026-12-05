@@ -28,16 +28,33 @@ if [[ -z "$shape" ]]; then
 fi
 command -v sbatch >/dev/null
 mkdir -p "$6"
-root="$(mktemp -d "$(cd "$6" && pwd)/flow_XXXXXXXX")"
+if [[ -n "${RESUME_RUN:-}" ]]; then
+    root="$(cd "$RESUME_RUN" && pwd)"
+    [[ -d "$root/data" && -r "$root/launch.env" ]] || exit 1
+else
+    root="$(mktemp -d "$(cd "$6" && pwd)/flow_XXXXXXXX")"
+fi
 data="$root/data"
 printf 'Run directory: %s\n' "$root"
-if [[ -n "$shape" ]]; then
+if [[ -n "${RESUME_RUN:-}" ]]; then
+    : # Keep the original run-local dataset and all completed model stages.
+elif [[ -n "$shape" ]]; then
     (set +u; source "$environment"; python "$project/flow_matched/dycheck.py" prepare "$shape" "$input" "$data")
 else
     mkdir "$data"
     for item in "$input"/*; do
         if [[ "$(basename "$item")" == points3d.ply ]]; then cp "$item" "$data/"; else ln -s "$item" "$data/"; fi
     done
+fi
+
+if [[ ! -e "$root/launch.env" ]]; then
+    (umask 077
+     for key in account d3g rm environment input base final warmup split; do
+         printf '%s=%q\n' "$key" "${!key}"
+     done
+     for key in ODE_ONLY ODE_TWO_JOBS FM_WEIGHT ODE_WIDTH ODE_INTERVALS CHECKPOINT_EVERY SOLVER_SWEEP EVAL_SOLVER REFERENCE_STEPS TIMING_REPEATS; do
+         if [[ -n "${!key:-}" ]]; then printf 'export %s=%q\n' "$key" "${!key}"; fi
+     done) > "$root/launch.env"
 fi
 
 submit() {

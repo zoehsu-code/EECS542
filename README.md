@@ -539,7 +539,7 @@ each branch. Hook does not provide our synthetic landmark GT, so GT 3D motion
 metrics are unavailable. Hook requests eight hours per job (the first job shares that limit across teacher, M3 and evaluation) via an explicit sbatch override; actual
 runtime is not yet measured. Set HOOK_TIME_LIMIT to override this request if
 your account has a different limit. Other submit_flow callers retain three hours
-unless FLOW_TIME_LIMIT is set. This does not add automatic recovery from timeout.
+unless FLOW_TIME_LIMIT is set. Controlled ODE stages now save periodic recovery snapshots; resubmission is explicit, not automatic.
 
 `logs/latest-hook-ode.txt` records the new run directory and two job IDs.
 The original dataset and historical baseline outputs are retained. Existing
@@ -547,3 +547,58 @@ baseline runs are not automatically discovered or declared comparable: confirm
 train/test split, resolution, iteration budget, renderer and other settings
 before using them in the final comparison. Branch stage timings exclude teacher
 training cost. This script queues work; submission is not a completed result.
+
+
+## Recover Hook training after interruption
+
+Pull the current feature branch **before submitting a new Hook run**. Teacher,
+M3 and M4 save a full recovery snapshot every 1,000 optimizer steps and at the
+final step. `CHECKPOINT_EVERY` can override the interval. Recovery files are
+`RUN/STAGE/recovery/step_XXXXXXXXX.pth`; the newest two complete files are kept.
+Writes use a temporary file, flush/fsync, and atomic rename. Interrupted temporary
+files are ignored; an unreadable latest snapshot falls back to the previous one.
+The run's final PLY/deformation/optimizer exports remain compatible with inference.
+
+Snapshots preserve Gaussian parameters, Adam moments and current learning rates,
+active SH degree, densification gradient/count/radius buffers, iteration number,
+Python/NumPy/Torch/CUDA RNG states, remaining camera sampling order, FM sampling
+RNG, and (for M4) the ORIGINAL frozen teacher parameters and canonical centers.
+M4 restoration does not turn the interrupted student into a new teacher.
+Resume configuration must match the original run. The CPU regression compares
+continuous training with interrupted/restored training, including real Adam
+updates and the next sampled data; CUDA/rasterizer bitwise reproducibility is not
+claimed. Full GPU interruption/resume has not been tested locally.
+
+First submission stays the same (two eight-hour jobs):
+
+```bash
+bash great_lakes/submit_hook_ode.sh
+```
+
+After a timeout/failure, inspect the existing jobs, then resubmit the SAME run:
+
+```bash
+bash great_lakes/resume_hook_ode.sh /absolute/path/to/hook/flow_XXXXXXXX
+```
+
+This reads `RUN/launch.env`, freezes the updated source snapshot, and resubmits
+the two-job dependency chain into the original run directory. It refuses to
+submit if any previously recorded job is still queued/running. If a downstream
+job remains pending with `DependencyNeverSatisfied`, explicitly cancel that
+specific job before resubmission. Never cancel an unrelated job. The new first
+job recovers the teacher, then M3; the second recovers M4. Completed training
+stages do not perform additional optimizer steps. Standard evaluation and sweep
+budgets already completed are reused; partial evaluations are archived and redone.
+Stage locks prevent simultaneous training writers. There is no automatic requeue.
+
+Progress since the last completed snapshot may be lost (normally fewer than
+1,000 steps). If interrupted before the first snapshot, startup files are retained
+under a timestamped sibling directory and that stage restarts from its original
+initialization/teacher. Snapshot write time and disk capacity still matter.
+Recorded accumulated training time excludes work lost after the last snapshot;
+Slurm accounting is the source for total allocation consumption.
+
+Already submitted jobs run their frozen OLD code: pulling does not retrofit
+checkpoints into them. Older interrupted runs without `launch.env` cannot be
+resumed by this command; inspect their saved exports before migrating. Historical
+final-only completed checkpoints can be reused, but have no periodic recovery.

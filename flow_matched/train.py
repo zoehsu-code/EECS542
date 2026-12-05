@@ -21,7 +21,8 @@ def controlled_source(code):
         ("    scene = Scene(dataset, gaussians)", 
          "    scene = Scene(dataset, gaussians, load_iteration=experiment.load_iteration, shuffle=False)"),
         ("    gaussians.training_setup(opt)", 
-         "    gaussians.training_setup(opt)\n    experiment.restore(dataset, gaussians, deform, scene)"),
+         "    gaussians.training_setup(opt)\n    experiment.restore(dataset, gaussians, deform, scene, opt)"),
+        ("    viewpoint_stack = None", "    viewpoint_stack = getattr(experiment, 'restored_cameras', None)"),
         ("    for iteration in range(1, opt.iterations + 1):",
          "    for iteration in range(experiment.start + 1, opt.iterations + 1):"),
         ("        loss.backward()",
@@ -36,8 +37,8 @@ def controlled_source(code):
          "            if iteration <= opt.iterations:\n                gaussians.optimizer.step()"),
         ("                deform.update_learning_rate(iteration)",
          "                deform.update_learning_rate(iteration)\n"
-         "            if iteration in saving_iterations:\n"
-         "                experiment.save(dataset, gaussians, deform, scene, iteration)"),
+         "            if iteration in saving_iterations or iteration % experiment.args.checkpoint_every == 0:\n"
+         "                experiment.save(dataset, gaussians, deform, scene, iteration, viewpoint_stack)"),
     ]
     for old, new in changes:
         code = replace_once(code, old, new)
@@ -52,6 +53,23 @@ class Experiment:
         self.load_iteration = None
         self.generator = torch.Generator(device="cuda").manual_seed(args.seed + 313)
         self.teacher = None
+        self.clock_start = time.perf_counter()
+        self.previous_seconds = 0.
+        self.identity = {k: str(getattr(args, k)) for k in
+            ('method', 'dataset', 'checkout', 'iterations', 'warmup', 'seed', 'base_run',
+             'fm_weight', 'fm_samples', 'densify_until')}
+        self.identity['ode_config'] = args.ode_config
+        self.resume_state = None
+        if args.resume:
+            from recovery import latest
+            self.resume_state = latest(args.output)
+            if self.resume_state is not None:
+                if self.resume_state['identity'] != self.identity:
+                    raise ValueError('Resume configuration differs from the checkpoint.')
+                self.start = self.resume_state['iteration']
+                self.previous_seconds = self.resume_state['training_seconds']
+                return
+            raise ValueError('No complete recovery checkpoint; refuse to overwrite this run.')
         if args.base_run:
             self.start = read(args.base_run / "checkpoint.json")["iteration"]
             self.load_iteration = self.start
@@ -60,12 +78,20 @@ class Experiment:
             target = args.output / "point_cloud" / f"iteration_{self.start}"
             shutil.copytree(args.base_run / "point_cloud" / target.name, target)
 
-    def restore(self, dataset, cloud, deform, scene):
+    def restore(self, dataset, cloud, deform, scene, opt=None):
         import torch
         times = sorted({float(camera.fid.item()) for camera in scene.getTrainCameras()})
         if not times or times[0] < 0 or times[-1] > 1:
             raise ValueError("Expected normalized physical timestamps within [0,1].")
         self.times = times
+        if getattr(self, 'resume_state', None) is not None:
+            from recovery import restore
+            restore(self, cloud, deform, opt, scene)
+            self.resume_state = None  # Release the CPU snapshot after GPU state is restored.
+            # Recreate final inference exports if timeout interrupted their write.
+            if self.start == self.args.iterations:
+                self.export(dataset, cloud, deform, scene, self.start)
+            return
         if not self.args.base_run:
             return
         base = self.args.base_run
@@ -109,7 +135,16 @@ class Experiment:
                                    "weight": self.args.fm_weight, "t_start": a, "t_end": b}) + "\n")
         return reconstruction + self.args.fm_weight * fm
 
-    def save(self, dataset, cloud, deform, scene, iteration):
+    def elapsed(self):
+        return self.previous_seconds + time.perf_counter() - self.clock_start
+
+    def save(self, dataset, cloud, deform, scene, iteration, cameras=None):
+        from recovery import save
+        save(self, cloud, deform, iteration, cameras)
+        if iteration == self.args.iterations:
+            self.export(dataset, cloud, deform, scene, iteration)
+
+    def export(self, dataset, cloud, deform, scene, iteration):
         import torch
         scene.save(iteration)
         deform.save_weights(dataset.model_path, iteration)
@@ -129,6 +164,8 @@ def main():
     parser.add_argument("--iterations", type=int, required=True)
     parser.add_argument("--warmup", type=int, default=3000)
     parser.add_argument("--densify-until", type=int)
+    parser.add_argument("--checkpoint-every", type=int, default=1000)
+    parser.add_argument("--resume", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--base-run", type=lambda x: Path(x).resolve())
     parser.add_argument("--width", type=int, default=64)
@@ -147,8 +184,18 @@ def main():
     source_revision = revision(args.checkout)
     if args.method != "m2" and source_revision != D3G_PIN:
         parser.error(f"Expected D3G {D3G_PIN}, got {source_revision}.")
-    if args.output.exists() and any(args.output.iterdir()):
-        parser.error("Use a fresh run directory.")
+    if args.checkpoint_every < 1:
+        parser.error('--checkpoint-every must be positive.')
+    if args.resume and args.method not in ('m3', 'm4'):
+        parser.error('Full recovery is implemented only for controlled ODE training.')
+    if args.output.exists() and any(args.output.iterdir()) and not args.resume:
+        parser.error('Use a fresh run directory, or --resume for a controlled ODE recovery.')
+    if args.resume:
+        old = read(args.output / 'run.json')
+        expected = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
+                    if k not in ('resume', 'checkpoint_every')}
+        if any(old.get(k) != value for k, value in expected.items()):
+            parser.error('Resume options differ from the original run.json.')
     import numpy as np
     import torch
     if not torch.cuda.is_available():
@@ -207,7 +254,8 @@ def main():
     torch.cuda.reset_peak_memory_stats()
     exec(compile(source, str(script), "exec"), globals_)
     torch.cuda.synchronize()
-    dump(args.output / "runtime.json", {"training_seconds": time.perf_counter() - started,
+    seconds = globals_["experiment"].elapsed() if args.method in ('m3', 'm4') else time.perf_counter() - started
+    dump(args.output / "runtime.json", {"training_seconds": seconds,
                                         "peak_cuda_allocated_bytes": torch.cuda.max_memory_allocated()})
 
 
