@@ -130,7 +130,9 @@ def main():
     write_csv(args.output / "image_metrics.csv", ["frame", "time", "PSNR", "SSIM", "LPIPS"], rows)
     tracks = args.prediction / "tracks.json"
     if tracks.exists():
-        motion, track_rows = evaluate_tracks(args.dataset, read(tracks), manifest["split"], frames)
+        prediction = read(tracks)
+        motion, track_rows = evaluate_tracks(args.dataset, prediction, manifest["split"], frames)
+        metrics["motion_export_version"] = prediction.get("attribute_renderer", "legacy_unverified")
         metrics.update(motion)
         write_csv(args.output / "tracks.csv", ["frame", "time", "id", "pred_x", "pred_y", "pred_z",
                    "gt_x", "gt_y", "gt_z", "3d_epe"], track_rows)

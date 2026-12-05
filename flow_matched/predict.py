@@ -14,8 +14,33 @@ def sample_pixels(image, xy):
 
 
 def attributes(camera, cloud, pipe, bg, offsets, colors):
-    from gaussian_renderer import render
-    return render(camera, cloud, pipe, bg, *offsets, override_color=colors.contiguous())["render"]
+    """Render explicit attributes, bypassing upstream's ignored override_color.
+
+    The pinned upstream renderer initializes colors_precomp=None and tests that
+    variable rather than override_color, so its override branch is unreachable.
+    Use the SAME rasterizer and geometry, passing attributes explicitly as RGB.
+    Signed coordinates must not be clamped or saved through an image encoder.
+    """
+    import torch
+    from diff_gaussian_rasterization import GaussianRasterizationSettings, GaussianRasterizer
+    xyz = cloud.get_xyz
+    if colors.shape != xyz.shape:
+        raise ValueError("Attribute colors must have shape [number of Gaussians, 3].")
+    settings = GaussianRasterizationSettings(
+        image_height=int(camera.image_height), image_width=int(camera.image_width),
+        tanfovx=math.tan(camera.FoVx * .5), tanfovy=math.tan(camera.FoVy * .5),
+        bg=bg, scale_modifier=1., viewmatrix=camera.world_view_transform,
+        projmatrix=camera.full_proj_transform, sh_degree=cloud.active_sh_degree,
+        campos=camera.camera_center, prefiltered=False, debug=pipe.debug)
+    rasterizer = GaussianRasterizer(raster_settings=settings)
+    cov = cloud.get_covariance(1.) if pipe.compute_cov3D_python else None
+    scales = None if cov is not None else cloud.get_scaling + offsets[2]
+    rotations = None if cov is not None else cloud.get_rotation + offsets[1]
+    screen = torch.zeros_like(xyz, requires_grad=True)
+    return rasterizer(means3D=xyz + offsets[0], means2D=screen,
+        means2D_densify=torch.zeros_like(xyz, requires_grad=True), shs=None,
+        colors_precomp=colors.contiguous(), opacities=cloud.get_opacity,
+        scales=scales, rotations=rotations, cov3D_precomp=cov)[0]
 
 
 def pose(deform, cloud, t):
@@ -46,7 +71,8 @@ def sphere_tracks(dataset, output, scene, cloud, deform, pipe, bg, frames):
 
     tracked = [{"name": frame["name"], "time": frame["time"],
                 "xyz": query(xyz + pose(deform, cloud, frame["time"])[0])} for frame in frames]
-    dump(output / "tracks.json", {"reference": reference.image_name,
+    dump(output / "tracks.json", {"attribute_renderer": "direct_attributes_v2",
+                                   "reference": reference.image_name,
                                    "ids": [point["id"] for point in points],
                                    "reference_xyz": query(xyz + offsets[0]), "tracks": tracked})
 

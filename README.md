@@ -9,6 +9,37 @@ reserved for independent evaluation.
 Run commands from the repository root. GPU training and rendering require
 Great Lakes or another CUDA machine; CPU tests validate the core components.
 
+## Correction for motion metrics exported before `direct_attributes_v2`
+
+The pinned D3G and ReMatching Python renderers ignore `override_color`. Earlier
+coordinate exports therefore rendered learned RGB instead of 3D attributes,
+producing constant tracks and identical displacement/velocity errors across
+methods. **Those historical motion metrics are invalid.** RGB reconstruction,
+training checkpoints, solver NFE, timings and integration errors are unaffected.
+The corrected exporter passes signed coordinates directly to the same installed
+rasterizer; it does not change training, datasets or the RGB renderer.
+
+For an already completed four-motion pilot, pull this branch and submit only
+motion re-evaluation (no retraining, RGB rerender, or dense RK4 recomputation):
+
+```bash
+git pull --ff-only origin feature/local-fm-evaluation
+bash great_lakes/reevaluate_motion.sh
+# Or specify a particular pilot_suite directory as the first argument.
+```
+
+This queues one A40 job using existing environment configuration and all 16
+trained models. All six Euler budgets must already be complete. The script
+retains original outputs and writes each model's corrected tracks/metrics to
+`motion_fix_v2/`, corrected budget tables to `motion_fix_v2/budgets.csv`, and the
+combined table to `SUITE/motion_fix_v2_summary/metrics.csv`. Its log is
+`SUITE/motion-fix-JOBID.log`. Summarization prefers corrected metrics when
+available. Verify `motion_export_version=direct_attributes_v2` before using
+motion results. Correction directories must not already exist; partial failures
+are preserved for inspection, rather than overwritten. GPU execution of the
+correction must be verified on Great Lakes; local tests cover the explicit
+attribute API and regression against an ignored RGB override.
+
 | ID | Training | Implementation |
 | --- | --- | --- |
 | M1 | D3G RGB objective | Pinned upstream D3G |

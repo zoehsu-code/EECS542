@@ -323,6 +323,53 @@ class PilotReuseTests(unittest.TestCase):
             self.assertIn('validation marker missing', result.stderr)
 
 
+class AttributeExportTests(unittest.TestCase):
+    def test_explicit_signed_attributes_and_motion_bypass_ignored_rgb_override(self):
+        from predict import attributes, sample_pixels
+        calls = []
+        class Settings:
+            def __init__(self, **kwargs):
+                self.__dict__.update(kwargs)
+        class Rasterizer:
+            def __init__(self, raster_settings):
+                self.settings = raster_settings
+            def __call__(self, **kwargs):
+                calls.append(kwargs)
+                colors = kwargs['colors_precomp']
+                weights = kwargs['opacities']
+                image = (colors * weights).sum(0)[:, None, None].expand(3, 2, 2)
+                return image, None, None
+        module = SimpleNamespace(GaussianRasterizationSettings=Settings, GaussianRasterizer=Rasterizer)
+        # The old implementation silently returned learned RGB for every attribute.
+        ignored_override = mock.Mock(return_value={'render': torch.full((3, 2, 2), .7)})
+        upstream = SimpleNamespace(render=ignored_override)
+        cloud = SimpleNamespace(get_xyz=torch.tensor([[-1., .2, .4], [1., .6, .8]]),
+            get_opacity=torch.tensor([[.2], [.3]]), get_scaling=torch.ones(2, 3),
+            get_rotation=torch.zeros(2, 4), active_sh_degree=0,
+            get_covariance=mock.Mock(return_value=torch.ones(2, 6)))
+        camera = SimpleNamespace(image_height=2, image_width=2, FoVx=1., FoVy=1.,
+            world_view_transform=torch.eye(4), full_proj_transform=torch.eye(4), camera_center=torch.zeros(3))
+        pipe = SimpleNamespace(debug=False, compute_cov3D_python=False)
+        with mock.patch.dict(sys.modules, {'diff_gaussian_rasterization': module, 'gaussian_renderer': upstream}):
+            alpha = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), torch.ones(2, 3))
+            signed = torch.tensor([-2., .25, 1.5])
+            image = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), signed.expand(2, 3))
+            torch.testing.assert_close(image, alpha * signed[:, None, None])
+            before = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), cloud.get_xyz)
+            shift = torch.tensor([.7, -.4, .2])
+            after = attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), cloud.get_xyz + shift)
+            query = torch.tensor([[0., 0.]])
+            actual_shift = sample_pixels((after - before) / alpha, query)[0]
+            torch.testing.assert_close(actual_shift, shift)
+            pipe.compute_cov3D_python = True
+            attributes(camera, cloud, pipe, torch.zeros(3), (0., 0., 0.), cloud.get_xyz)
+        ignored_override.assert_not_called()
+        self.assertIsNone(calls[-1]['scales'])
+        self.assertIsNone(calls[-1]['rotations'])
+        self.assertIsNotNone(calls[-1]['cov3D_precomp'])
+        self.assertTrue(all(call['shs'] is None for call in calls))
+
+
 class AdapterTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('D3G_CHECKOUT'), 'set D3G_CHECKOUT to validate pinned upstream adapter')
     def test_pinned_training_source(self):

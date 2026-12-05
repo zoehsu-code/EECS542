@@ -63,6 +63,15 @@ def main():
     if cloud.get_xyz.grad is None or not torch.isfinite(cloud.get_xyz.grad).all().item():
         raise RuntimeError('Preflight rasterizer center gradients are invalid')
     print('Rasterizer forward/backward kernel execution passed', flush=True)
+    # Verify actual attributes, including negative coordinates, not learned RGB.
+    from predict import attributes
+    with torch.no_grad():
+        background = torch.zeros(3, device='cuda')
+        alpha = attributes(camera, cloud, pipe, background, (0., 0., 0.), torch.ones_like(cloud.get_xyz))
+        value = cloud.get_xyz.new_tensor([-1., .25, 2.])
+        image = attributes(camera, cloud, pipe, background, (0., 0., 0.), value.expand_as(cloud.get_xyz))
+        torch.testing.assert_close(image, alpha * value[:, None, None], atol=2e-5, rtol=2e-4)
+    print('Explicit signed-attribute rasterization passed', flush=True)
     # Validate the guarded source adapter and M2's extra dependencies/config.
     source = (args.checkout / 'train.py').read_text()
     config_file = args.checkout / 'rematching/arguments.conf'

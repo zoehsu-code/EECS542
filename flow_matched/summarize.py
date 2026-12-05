@@ -17,14 +17,16 @@ def main():
               "ssim", "lpips_vgg", "3d_epe", "displacement_3d_epe", "trajectory_rmse", "velocity_rmse",
               "mean_nfe", "mean_inference_seconds", "mean_deformation_seconds", "integration_rmse",
               "reference_convergence_rmse", "reference_binding_epe", "mean_path_length_ratio",
-              "training_seconds", "peak_cuda_allocated_bytes"]
+              "training_seconds", "peak_cuda_allocated_bytes", "motion_export_version"]
     rows = []
     for root in args.runs:
         motion_file = root / "data/motion.json"
         motion = read(motion_file) if motion_file.is_file() else {}
         for method in ("m1", "m2", "m3", "m4"):
             run = root / method
-            result = run / "evaluation/metrics.json"
+            result = run / "motion_fix_v2/standard/metrics.json"
+            if not result.is_file():
+                result = run / "evaluation/metrics.json"
             if not result.is_file():
                 print(f"Pending or unavailable: {result}")
                 continue
@@ -52,7 +54,9 @@ def plot(args, rows):
     for index, root in enumerate(args.runs, start=1):
         figure, axis = plt.subplots()
         for method in ("m1", "m2", "m3", "m4"):
-            source = root / method / "evaluation/tracks.csv"
+            source = root / method / "motion_fix_v2/standard/tracks.csv"
+            if not source.is_file():
+                source = root / method / "evaluation/tracks.csv"
             if not source.is_file():
                 continue
             by_time = defaultdict(list)
