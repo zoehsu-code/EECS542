@@ -15,6 +15,7 @@ snapshot="$(mktemp -d "$work/code/hook_ode_XXXXXXXX")"
 git clone --no-hardlinks "$project" "$snapshot"
 git -C "$snapshot" checkout --detach "$(git -C "$project" rev-parse HEAD)"
 export ODE_ONLY=1 WARMUP=3000 EVAL_SPLIT=test SOLVER_SWEEP=1
+export FLOW_TIME_LIMIT="${HOOK_TIME_LIMIT:-08:00:00}"
 unset SHAPE_OF_MOTION
 log="$work/logs/hook-ode-$(date +%Y%m%d-%H%M%S).txt"
 # The unused ReMatching path is the same existing directory; no RM environment is needed.

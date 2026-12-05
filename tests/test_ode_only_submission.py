@@ -26,11 +26,12 @@ class ODEOnlySubmissionTests(unittest.TestCase):
             result = subprocess.run(['bash', str(project / 'great_lakes/submit_flow.sh'),
                 'test_account', str(checkout), str(checkout), str(activation),
                 str(dataset), str(root / 'runs'), '30000', '40000'],
-                env=dict(os.environ, ODE_ONLY='1', PATH=str(binary)+':'+os.environ['PATH'], MOCK_LOG=str(log)),
+                env=dict(os.environ, ODE_ONLY='1', FLOW_TIME_LIMIT='08:00:00', PATH=str(binary)+':'+os.environ['PATH'], MOCK_LOG=str(log)),
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             rows = log.read_text().splitlines()
             self.assertEqual(len(rows), 3)
+            self.assertTrue(all('--time=08:00:00' in row for row in rows))
             self.assertNotIn('--dependency', rows[0])
             self.assertIn(' teacher ', rows[0])
             self.assertIn(' 30000 ', rows[0])

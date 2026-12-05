@@ -42,7 +42,7 @@ fi
 
 submit() {
     local method="$1" checkout="$2" env="$3" iterations="$4" dependency="$5" job
-    local opts=(--parsable --account="$account" --output="$root/$method-%j.log")
+    local opts=(--parsable --account="$account" --time="${FLOW_TIME_LIMIT:-03:00:00}" --output="$root/$method-%j.log")
     if [[ -n "$dependency" ]]; then opts+=(--dependency="afterok:$dependency"); fi
     job="$(sbatch "${opts[@]}" "$project/great_lakes/flow_job.sbatch" "$project" \
         "$method" "$checkout" "$env" "$data" "$root" "$iterations" "$warmup" "$split" "$shape" "$input")"
