@@ -651,3 +651,48 @@ for convenient download. The archive includes videos, preview and metadata but
 excludes the large rendered PNG folders. All training and evaluation files and
 the previous montage are retained. The CPU tests validate a constant camera and
 ordered 120-frame time queries; actual checkpoint rendering must run on CUDA.
+
+## Audit baseline configuration before attributing the Hook quality gap
+
+```bash
+bash great_lakes/audit_hook_configs.sh
+```
+
+This read-only CPU command prints a short summary and writes a timestamped JSON
+report into the completed Hook run. It reads current D3G/ReMatching revisions,
+tracked modifications, hashes of key source files, AST-extracted defaults, saved
+teacher/M3/M4 settings, final Gaussian counts, recent weighted FM loss scales,
+and deformation-network parameter differences. It also searches shallow `output`
+folders for historical Hook baseline `cfg_args`, including the separate original
+`/home/$USER/Deformable-3D-Gaussians` checkout when present. It never executes the
+configuration text and does not train, change weights, or alter launch settings.
+
+Confirmed source-level differences in the inspected checkouts:
+
+- D3G `ac423728...` and ReMatching `2ac04cd...` share optimization defaults,
+  deformation network, dataset reader and RGB renderer. The wrapper explicitly
+  passes eval/Blender flags, overriding their differing flag defaults. ReMatching
+  adds its released P1_P4 prior, default weight 0.001, and uses a CPU KDTree
+  implementation of initial nearest-neighbor scale estimation.
+- The ODE position path uses an 8,835-parameter velocity MLP (three hidden layers,
+  width 64, raw xyz/time) instead of the shared 8-layer width-256, position/time-
+  encoded deformation backbone's position output. ODE still retains that large
+  backbone for rotation/scale: its TOTAL model is not 60 times smaller.
+- Our wrapper extends teacher densification from the upstream default 15k to its
+  full 30k budget. Opacity resets consequently continue through 27k rather than
+  stopping after 12k. M3/M4 disable densification in the 30k-to-40k continuation.
+  This is an additional training difference, not a property of Neural ODE.
+- Deformation/velocity learning rate follows the same 40k decay: approximately
+  8e-4 initially, 7.57e-6 at 30k, and 1.6e-6 at 40k. FM begins only at 30k,
+  without restarting that schedule. This could limit adaptation, but is not
+  evidence by itself that FM gradients are ineffective.
+- ODE positions are anchored at t0=0: predicted position offset is exactly zero
+  there; direct D3G/ReMatching offsets have no equivalent enforced condition.
+
+These are confounds and diagnostic hypotheses, not proof of the artifact cause.
+M3/M4 share most settings, making their FM ablation more controlled than the
+comparison with baseline architectures. Existing historical baseline runs cannot
+be declared matched from source defaults alone: upstream `cfg_args` records data
+arguments, NOT optimization overrides, seed, or installed rasterizer provenance.
+No training hyperparameters are changed by this audit. Review the saved run and
+old launch scripts before deciding which controlled follow-up, if any, to run.
