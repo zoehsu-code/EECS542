@@ -602,3 +602,20 @@ Already submitted jobs run their frozen OLD code: pulling does not retrofit
 checkpoints into them. Older interrupted runs without `launch.env` cannot be
 resumed by this command; inspect their saved exports before migrating. Historical
 final-only completed checkpoints can be reused, but have no periodic recovery.
+
+## Hook GT/M3/M4 videos
+
+```bash
+bash great_lakes/make_hook_videos.sh
+# Or: bash great_lakes/make_hook_videos.sh /absolute/Hook_run /absolute/new_video_directory
+```
+
+This uses `logs/latest-hook-ode.txt` by default and encodes existing predictions
+on CPU, with no training or new rendering. `OUTPUT/hook/comparison.mp4` and
+`comparison.gif` show three synchronized columns: GT, M3, M4. Individual
+`gt.mp4`, `m3.mp4`, `m4.mp4` and a source manifest are also written. It does not
+require the old baseline predictions. Download the printed output directory to
+view locally. Presentation defaults to 10 FPS (`VIDEO_FPS` overrides it).
+Hook test views may vary in camera pose and have nonuniform timestamps: this is
+an ordered test-view comparison, not a newly rendered fixed-camera trajectory.
+Each frame is matched across methods by identity and time and labeled accordingly.

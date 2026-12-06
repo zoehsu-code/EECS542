@@ -31,3 +31,18 @@ class VideoTests(unittest.TestCase):
             path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, 'timestamps'):
                 aligned_frames(run)
+
+    def test_hook_needs_only_ode_models_and_allows_nonuniform_test_views(self):
+        with tempfile.TemporaryDirectory() as temp:
+            run = Path(temp)
+            for method in ('m3', 'm4'):
+                prediction = run / method / 'prediction'
+                prediction.mkdir(parents=True)
+                frames = [{'name': str(i), 'time': t, 'filename': str(i)+'.png'}
+                          for i, t in enumerate([0., .1, .8])]
+                (prediction/'frames.json').write_text(json.dumps({'split': 'test', 'frames': frames}))
+            frames, maps, manifests = aligned_frames(run, ('m3','m4'), require_uniform=False)
+            self.assertEqual(len(frames), 3)
+            self.assertEqual(set(manifests), {'m3', 'm4'})
+            with self.assertRaisesRegex(ValueError, 'uniformly spaced'):
+                aligned_frames(run, ('m3','m4'))

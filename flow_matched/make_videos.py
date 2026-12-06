@@ -11,13 +11,15 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def aligned_frames(run):
+def aligned_frames(run, methods=('m1', 'm2', 'm3', 'm4'), require_uniform=True):
     """Match identities and timestamps; never assume camera export order matches."""
     manifests = {method: read(run / method / 'prediction/frames.json')
-                 for method in ('m1', 'm2', 'm3', 'm4')}
+                 for method in methods}
     if any(m['split'] != 'test' for m in manifests.values()):
         raise ValueError('Expected held-out test predictions for every method.')
-    frames = sorted(manifests['m1']['frames'], key=lambda r: r['time'])
+    frames = sorted(manifests[methods[0]]['frames'], key=lambda r: r['time'])
+    if any(not math.isfinite(r['time']) for r in frames):
+        raise ValueError('Nonfinite frame timestamp')
     maps = {}
     for method, manifest in manifests.items():
         lookup = {r['name']: r for r in manifest['frames']}
@@ -29,7 +31,7 @@ def aligned_frames(run):
     if len(frames) < 2:
         raise ValueError('At least two saved frames are required.')
     differences = [b['time']-a['time'] for a, b in zip(frames, frames[1:])]
-    if min(differences) <= 0 or any(not math.isclose(dt, differences[0], rel_tol=1e-4, abs_tol=1e-6) for dt in differences):
+    if require_uniform and (min(differences) <= 0 or any(not math.isclose(dt, differences[0], rel_tol=1e-4, abs_tol=1e-6) for dt in differences)):
         raise ValueError('Constant-FPS video requires uniformly spaced distinct test timestamps.')
     return frames, maps, manifests
 
@@ -62,24 +64,35 @@ def encode_mp4(path, frames, fps):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('suite', type=Path)
+    parser.add_argument('suite', type=Path, nargs='?')
+    parser.add_argument('--run', type=Path, help='One existing run without a suite index')
+    parser.add_argument('--scene', default='hook')
+    parser.add_argument('--methods', nargs='+', choices=['m1', 'm2', 'm3', 'm4'])
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--fps', type=int, default=10, help='Presentation speed, not measured inference FPS.')
     args = parser.parse_args()
     if not 1 <= args.fps <= 60:
         parser.error('FPS must be between 1 and 60.')
+    if (args.suite is None) == (args.run is None):
+        parser.error('Provide either a suite directory or --run, exclusively.')
+    methods = args.methods or (['m3', 'm4'] if args.run else ['m1', 'm2', 'm3', 'm4'])
+    if len(set(methods)) != len(methods):
+        parser.error('Methods must be distinct.')
     from PIL import Image, ImageDraw, ImageFont
     import imageio_ffmpeg
     imageio_ffmpeg.get_ffmpeg_exe()  # Fail early if the existing encoder is unavailable.
     args.output.mkdir(parents=True, exist_ok=False)
-    with (args.suite / 'runs.tsv').open() as stream:
-        runs = list(csv.DictReader(stream, delimiter='\t'))
+    if args.run:
+        runs = [{'motion': args.scene, 'run_directory': str(args.run)}]
+    else:
+        with (args.suite / 'runs.tsv').open() as stream:
+            runs = list(csv.DictReader(stream, delimiter='\t'))
     font = ImageFont.load_default()
-    labels = [('GT', 'm1', 'gt'), ('M1 D3G', 'm1', 'rgb'), ('M2 ReMatching', 'm2', 'rgb'),
-              ('M3 Neural ODE', 'm3', 'rgb'), ('M4 ODE + Local FM', 'm4', 'rgb')]
+    titles = {'m1': 'M1 D3G', 'm2': 'M2 ReMatching', 'm3': 'M3 Neural ODE', 'm4': 'M4 ODE + Local FM'}
+    labels = [('GT', methods[0], 'gt')] + [(titles[m], m, 'rgb') for m in methods]
     for entry in runs:
         run = Path(entry['run_directory'])
-        frames, maps, manifests = aligned_frames(run)
+        frames, maps, manifests = aligned_frames(run, methods, require_uniform=args.run is None)
         destination = args.output / entry['motion']
         destination.mkdir()
         sequences = {label: [] for label, _, _ in labels}
@@ -116,12 +129,15 @@ def main():
             name = 'gt' if kind == 'gt' else method
             encode_mp4(destination / (name+'.mp4'), sequences[label], args.fps)
         (destination / 'manifest.json').write_text(json.dumps({
-            'motion': entry['motion'], 'source_run': str(run), 'split': 'test',
+            'motion': entry['motion'], 'source_run': str(run), 'split': 'test', 'methods': methods,
+            'sequence_type': 'saved_test_views',
             'playback_fps': args.fps, 'frames': frames,
             'iterations': {m: v['iteration'] for m, v in manifests.items()},
             'note': 'Saved test frames only. No interpolation, retraining or new rendering. '
                     'Playback FPS is a presentation setting, not model inference speed. '
-                    'The jump from the final frame back to the first is a replay boundary.'
+                    'The jump from the final frame back to the first is a replay boundary. '
+                    'Single-run mode presents sorted test views: camera poses and time gaps may vary; '
+                    'it is not a newly rendered fixed-camera continuous-time trajectory.'
         }, indent=2)+'\n')
         print(destination / 'comparison.mp4', flush=True)
     print('Videos:', args.output.resolve())
