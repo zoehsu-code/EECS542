@@ -619,3 +619,35 @@ view locally. Presentation defaults to 10 FPS (`VIDEO_FPS` overrides it).
 Hook test views may vary in camera pose and have nonuniform timestamps: this is
 an ordered test-view comparison, not a newly rendered fixed-camera trajectory.
 Each frame is matched across methods by identity and time and labeled accordingly.
+
+## Fixed-camera Hook motion video (use this to inspect continuous dynamics)
+
+The earlier `make_hook_videos.sh` is a montage of saved test views. When their
+camera poses change, that montage jumps between views and is unsuitable for
+judging fixed-camera motion continuity. Use this render-only GPU job instead:
+
+```bash
+bash great_lakes/submit_hook_video.sh
+# Optional first argument: the exact completed Hook run directory.
+```
+
+This submits one A40 job with a one-hour time limit, using existing 40k M3/M4
+weights. It does not train. One deterministic test camera near t=0.5 is selected
+and reused for ALL 120 frames and both models. Intrinsics, extrinsics and
+projection are checked identical across models; only the deformation query time
+changes, sampled densely over the training time range. No image interpolation or
+camera orbit is introduced. Playback is 24 FPS, a presentation setting.
+
+The printed directory contains two-column `comparison.mp4`, a smaller GIF preview,
+individual `m3.mp4`/`m4.mp4`, camera/time manifests, saved rendered PNG frames, and
+`reference_gt.png`. That GT image is a single observation at its recorded time,
+not a dynamic fixed-camera ground-truth sequence. No such GT video is fabricated.
+Camera jumps are removed by construction, but model motion artifacts may remain;
+this command cannot guarantee a correct reconstruction.
+
+On successful completion the job writes
+`/scratch/cse584w26_class_root/cse584w26_class/$USER/eecs542/hook-fixed-camera-videos.tar`
+for convenient download. The archive includes videos, preview and metadata but
+excludes the large rendered PNG folders. All training and evaluation files and
+the previous montage are retained. The CPU tests validate a constant camera and
+ordered 120-frame time queries; actual checkpoint rendering must run on CUDA.
