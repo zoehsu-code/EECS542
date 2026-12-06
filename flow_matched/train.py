@@ -84,6 +84,12 @@ class Experiment:
         if not times or times[0] < 0 or times[-1] > 1:
             raise ValueError("Expected normalized physical timestamps within [0,1].")
         self.times = times
+        if hasattr(deform.deform, 'parameters'):
+            summary = {'velocity_architecture': self.args.ode_config.get('velocity_architecture', 'compact'),
+                       'velocity_parameters': sum(p.numel() for p in deform.deform.velocity.parameters()),
+                       'total_deformation_parameters': sum(p.numel() for p in deform.deform.parameters())}
+            dump(self.args.output / 'model_summary.json', summary)
+            print('ODE architecture:', summary, flush=True)
         if getattr(self, 'resume_state', None) is not None:
             from recovery import restore
             restore(self, cloud, deform, opt, scene)
@@ -169,11 +175,22 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--base-run", type=lambda x: Path(x).resolve())
     parser.add_argument("--width", type=int, default=64)
+    parser.add_argument("--velocity-architecture", choices=["compact", "d3g_shared"])
     parser.add_argument("--intervals", type=int, default=8)
     parser.add_argument("--fm-weight", type=float, default=0.01)
     parser.add_argument("--fm-samples", type=int, default=2048)
     parser.add_argument("--rm-config", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
+    inherited = read(args.base_run / 'ode.json') if args.base_run else None
+    if inherited is not None:
+        architecture = inherited.get('velocity_architecture', 'compact')
+        if args.velocity_architecture is not None and args.velocity_architecture != architecture:
+            parser.error('Velocity architecture must match the frozen teacher.')
+        args.velocity_architecture = architecture
+    else:
+        args.velocity_architecture = args.velocity_architecture or 'compact'
+    if args.velocity_architecture == 'd3g_shared':
+        args.width = 256
     if not 0 <= args.warmup < args.iterations or min(args.width, args.intervals, args.fm_samples) < 1:
         parser.error("Require 0 <= warmup < iterations and positive width, intervals and FM sample count.")
     if args.method == "m4" and (args.base_run is None or args.fm_weight <= 0):
@@ -192,6 +209,7 @@ def main():
         parser.error('Use a fresh run directory, or --resume for a controlled ODE recovery.')
     if args.resume:
         old = read(args.output / 'run.json')
+        old.setdefault('velocity_architecture', 'compact')
         expected = {k: str(v) if isinstance(v, Path) else v for k, v in vars(args).items()
                     if k not in ('resume', 'checkpoint_every')}
         if any(old.get(k) != value for k, value in expected.items()):
@@ -201,8 +219,10 @@ def main():
     if not torch.cuda.is_available():
         parser.error("Training requires CUDA and the compiled upstream extensions.")
     config = {"width": args.width, "intervals": args.intervals, "t0": 0.0}
+    if args.velocity_architecture == 'd3g_shared':
+        config['velocity_architecture'] = 'd3g_shared'
     if args.base_run:
-        config = read(args.base_run / "ode.json")
+        config = inherited
         metadata = read(args.base_run / "run.json")
         if metadata["checkout_revision"] != source_revision:
             parser.error("Teacher and student must use the same upstream revision.")

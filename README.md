@@ -696,3 +696,43 @@ be declared matched from source defaults alone: upstream `cfg_args` records data
 arguments, NOT optimization overrides, seed, or installed rasterizer provenance.
 No training hyperparameters are changed by this audit. Review the saved run and
 old launch scripts before deciding which controlled follow-up, if any, to run.
+
+## D3G-matched center-motion network (new experiment)
+
+```bash
+bash great_lakes/submit_hook_d3g_velocity.sh
+```
+
+This creates a NEW Hook run, using the same two eight-hour allocations and
+30k-teacher/40k-final budgets. It sets `ODE_VELOCITY_ARCH=d3g_shared` and width
+256. The velocity field reuses the pinned D3G network's actual 8-layer width-256
+modules, xyz positional encoding (10 bands), Blender time encoding (6 bands),
+time MLP, ReLU and skip connection, and original position output head and
+initialization. The same trunk remains shared with rotation/scale heads, as in
+D3G. Modules are aliased, optimizer parameters are deduplicated: total deformation
+parameters remain 522,280, rather than adding a second independently sized MLP.
+The center-motion path has 520,481 parameters versus the old compact field's
+8,835. Each stage records actual counts in `model_summary.json` and its log.
+
+The semantic difference is intentional: that position head now represents
+VELOCITY evaluated along the ODE trajectory; D3G predicts a direct displacement.
+ODE integration, canonical t0=0 anchoring and numerical cost remain different.
+This does NOT make all method/training configurations identical. Densification
+remains 30k for the teacher, FM starts at 30k with the existing decayed schedule,
+and the previous audit findings still apply to those choices. This experiment
+changes network architecture only; no quality improvement is claimed in advance.
+The larger per-NFE network may require more GPU time and memory.
+
+Old compact checkpoints remain supported: an `ode.json` without an architecture
+key keeps the old 64-width implementation. The ordinary submit_hook_ode command
+retains its old default. New D3G-shared models write an explicit architecture key;
+training, frozen-teacher continuation, recovery, inference and video loading all
+use it. Frozen teachers are independent deep copies despite the student trunk
+sharing. Architecture mismatch with a teacher is rejected. Do not resume a
+compact run into the new architecture: train a new teacher and retain the old
+outputs. No baseline retraining is submitted by this command.
+
+CPU tests use the actual pinned D3G network to verify exact forward equality,
+parameter identities/counts, gradients through ODE integration, frozen-teacher
+independence and checkpoint round trips. These do not substitute for a completed
+new-architecture GPU training result.

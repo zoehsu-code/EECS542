@@ -39,6 +39,7 @@ trap 'echo "Stage failed: $method ($root)" >&2' ERR
 trainer=flow_matched/train.py
 if [[ "$train_method" == m3 || "$train_method" == m4 ]]; then
     trainer=flow_matched/resume_stage.py
+    if [[ -n "${ODE_VELOCITY_ARCH:-}" ]]; then options+=(--velocity-architecture "$ODE_VELOCITY_ARCH"); fi
     options+=(--checkpoint-every "${CHECKPOINT_EVERY:-1000}")
 fi
 python "$trainer" "$train_method" "$checkout" "$data" "$root/$method" \

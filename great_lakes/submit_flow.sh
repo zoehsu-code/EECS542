@@ -52,7 +52,7 @@ if [[ ! -e "$root/launch.env" ]]; then
      for key in account d3g rm environment input base final warmup split; do
          printf '%s=%q\n' "$key" "${!key}"
      done
-     for key in ODE_ONLY ODE_TWO_JOBS FM_WEIGHT ODE_WIDTH ODE_INTERVALS CHECKPOINT_EVERY SOLVER_SWEEP EVAL_SOLVER REFERENCE_STEPS TIMING_REPEATS; do
+     for key in ODE_ONLY ODE_TWO_JOBS FM_WEIGHT ODE_WIDTH ODE_INTERVALS ODE_VELOCITY_ARCH CHECKPOINT_EVERY SOLVER_SWEEP EVAL_SOLVER REFERENCE_STEPS TIMING_REPEATS; do
          if [[ -n "${!key:-}" ]]; then printf 'export %s=%q\n' "$key" "${!key}"; fi
      done) > "$root/launch.env"
 fi
