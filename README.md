@@ -1,3 +1,130 @@
+# Controlled D3G position-ODE branch
+
+This branch starts directly from upstream D3G commit
+`ac423728df780ee57a82025a6d7c4c7312fdf9bb`. It contains the original D3G source,
+not the previous `flow_matched` training wrapper. Old experiment branches and
+outputs are untouched. The original project README follows this section.
+
+## What changes and what stays original
+
+Production edits to existing source are limited to:
+
+- `scene/deform_model.py`: route the position computation through a position-only
+  adapter and save/load its mode metadata. Optimizer and LR methods are identical.
+- `train.py`: add ONE line, `loss += deform.regularization(...)`, immediately before
+  backward. It returns zero for baseline/ODE; only ODE+FM adds a penalty.
+
+`utils/time_utils.py`, Gaussian representation/densification, argument defaults,
+scene loading/shuffle, warm-up, opacity resets, optimizer update order,
+save/test schedule, renderer, `render.py`, and `metrics.py` are byte-identical to
+upstream. Tests enforce this and check the original optimizer/scheduler methods.
+No 30k teacher fork, optimizer restoration, or sampling restart is used.
+
+Modes:
+
+| Mode | Position | Training objective |
+|---|---|---|
+| `direct` (default) | original D3G displacement | original RGB loss |
+| `ode` | original position head interpreted as velocity and integrated | same RGB loss |
+| `ode_fm` | identical to `ode` | RGB plus frozen-teacher local FM after 30k |
+
+The original 8x256 PE/ReLU/skip network is reused; no separate velocity MLP.
+Velocity is evaluated at the current integration position and physical time.
+Rotation/scale remain the original direct outputs at canonical position and
+target time. This difference in input semantics is part of the ODE formulation.
+The default solver is midpoint with 8 intervals per normalized time unit.
+
+**Initial condition:** following the selected design, ODE modes default to a
+learned initial offset, `x(0)=x_c+g(x_c,0)`. The added 256->3 linear head shares the
+D3G backbone, starts at zero, and adds 771 parameters (523,051 total deformation
+parameters versus original 522,280). It affects the position branch only. This
+is an explicitly documented additional head, not a claim of identical parameter
+count. `D3G_INITIAL_CONDITION=canonical` disables it for a strict no-extra-head
+ablation, but then x(0)=x_c remains enforced. ODE/FM always use the same choice.
+First-frame adjustment is trained, not a replacement with a GT image.
+
+## Submit on Great Lakes
+
+Clone this branch into a NEW directory; do not switch or overwrite your old
+experiment checkout:
+
+```bash
+git clone --branch feature/d3g-ode-only https://github.com/zoehsu-code/EECS542.git ~/EECS542-d3g-ode-only
+cd ~/EECS542-d3g-ode-only
+bash ode_only/submit_hook.sh
+```
+
+The script reuses your existing shared environment activation from
+`$SCRATCH/eecs542/config/environments.sh` and the already compiled CUDA extensions.
+Its default Hook input is `/home/$USER/Deformable-3D-Gaussians/data/hook`.
+It creates a new immutable source snapshot and run-local copy/link of data.
+Only TWO jobs are queued, each one A40 / 4 CPUs / 32 GB / 8-hour limit:
+
+1. ODE: original continuous training from iteration 1 to 40,000.
+2. ODE+FM: the SAME seed/initialization, original continuous 40,000-iteration
+   training; RGB-only until 30k, then add Local FM. It depends on ODE completion.
+
+The frozen teacher is the ODE model's ORIGINAL 30k export (native D3G saves before
+that iteration's optimizer update). M4 does not initialize from its final weights
+or replay a partial optimizer resume: it starts from the same seed and follows the
+same native schedule. Teacher weights, canonical points and learned initial map
+are fixed; endpoints come only from those teacher trajectories, never GT motion.
+The auxiliary random generator is separate from native camera sampling RNG.
+
+Default upstream training details remain warm-up=3000, densify-until=15000,
+opacity reset interval=3000, and original learning-rate schedules. This removes
+the prior wrapper's extended 30k densification and branch sampling restart.
+Native saved model checkpoints are retained at 7k/10k/20k/30k/40k. **This branch
+retains native saving and does not contain the previous wrapper's full optimizer/
+RNG recovery system.** Do not assume a timeout can resume exactly.
+
+Both jobs run native held-out rendering and native PSNR/SSIM/LPIPS evaluation,
+then a fixed-camera 120-frame time sweep. The printed new run directory contains:
+
+```text
+RUN/ode/results.json
+RUN/ode_fm/results.json
+RUN/MODE/test/ours_40000/renders/
+RUN/MODE/fixed_video/video.mp4
+RUN/MODE/fixed_video/manifest.json
+RUN/MODE/deform/iteration_40000/position_mode.json
+RUN/jobs.tsv
+```
+
+Each video uses one deterministic test camera near t=0.5, with only model time
+changing. Its manifest records model path, mode, solver and initial condition.
+No global download archive is reused. No new training has been run by the authoring
+agent: results must come from the queued GPU jobs, not CPU tests.
+
+The native metric implementation is deliberately unchanged, including its LPIPS
+input normalization convention; do not directly combine its LPIPS values with
+older `flow_matched/evaluate.py` results that passed `normalize=True`.
+
+To run the unchanged baseline yourself in a fresh model directory:
+
+```bash
+D3G_POSITION_MODE=direct python train.py -s /absolute/hook -m /absolute/new_baseline --eval --is_blender -r 1
+```
+
+No baseline job is submitted automatically. Do not reinterpret direct-displacement
+weights as ODE-trained weights. Each export records a mode sidecar and inference
+reconstructs that configuration; explicit mode mismatches are rejected.
+
+## CPU checks
+
+```bash
+python -m unittest discover -s tests_ode -v
+```
+
+Tests cover direct-mode equality and RNG preservation, learned initial-position
+gradients, unchanged rotation/scale predictions, ODE gradients/convergence,
+checkpoint mode restoration and independent teacher states. Source-scope checks
+verify the original backbone, data reader, renderer, Gaussian code, defaults,
+optimizer and scheduler. CUDA training and full reconstruction quality remain
+unverified until actual jobs finish.
+
+---
+
 # Deformable 3D Gaussians for High-Fidelity Monocular Dynamic Scene Reconstruction
 
 ## [Project page](https://ingra14m.github.io/Deformable-Gaussians/) | [Paper](https://arxiv.org/abs/2309.13101)

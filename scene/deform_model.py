@@ -5,6 +5,7 @@ from utils.time_utils import DeformNetwork
 import os
 from utils.system_utils import searchForMaxIteration
 from utils.general_utils import get_expon_lr_func
+from scene.ode_motion import PositionMotion
 
 
 class DeformModel:
@@ -12,9 +13,13 @@ class DeformModel:
         self.deform = DeformNetwork(is_blender=is_blender, is_6dof=is_6dof).cuda()
         self.optimizer = None
         self.spatial_lr_scale = 5
+        self.motion = PositionMotion(self.deform, is_6dof)
 
     def step(self, xyz, time_emb):
-        return self.deform(xyz, time_emb)
+        return self.motion.step(xyz, time_emb)
+
+    def regularization(self, scene, iteration, warmup):
+        return self.motion.regularization(scene, iteration, warmup)
 
     def train_setting(self, training_args):
         l = [
@@ -33,6 +38,7 @@ class DeformModel:
         out_weights_path = os.path.join(model_path, "deform/iteration_{}".format(iteration))
         os.makedirs(out_weights_path, exist_ok=True)
         torch.save(self.deform.state_dict(), os.path.join(out_weights_path, 'deform.pth'))
+        self.motion.save(out_weights_path)
 
     def load_weights(self, model_path, iteration=-1):
         if iteration == -1:
@@ -40,6 +46,7 @@ class DeformModel:
         else:
             loaded_iter = iteration
         weights_path = os.path.join(model_path, "deform/iteration_{}/deform.pth".format(loaded_iter))
+        self.motion.load(os.path.dirname(weights_path))
         self.deform.load_state_dict(torch.load(weights_path))
 
     def update_learning_rate(self, iteration):
