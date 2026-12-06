@@ -645,10 +645,11 @@ not a dynamic fixed-camera ground-truth sequence. No such GT video is fabricated
 Camera jumps are removed by construction, but model motion artifacts may remain;
 this command cannot guarantee a correct reconstruction.
 
-On successful completion the job writes
-`/scratch/cse584w26_class_root/cse584w26_class/$USER/eecs542/hook-fixed-camera-videos.tar`
-for convenient download. The archive includes videos, preview and metadata but
-excludes the large rendered PNG folders. All training and evaluation files and
+On successful completion the job prints a source-validated, run-specific archive
+path under the selected run, named `hook-fixed-camera-RUN_ID-RENDER_ID.tar`.
+The archive includes videos, preview and metadata but excludes the large rendered
+PNG folders. The old shared `hook-fixed-camera-videos.tar` path is obsolete: it
+can still contain an earlier experiment and must not be used for new comparisons. All training and evaluation files and
 the previous montage are retained. The CPU tests validate a constant camera and
 ordered 120-frame time queries; actual checkpoint rendering must run on CUDA.
 
@@ -736,3 +737,28 @@ CPU tests use the actual pinned D3G network to verify exact forward equality,
 parameter identities/counts, gradients through ODE integration, frozen-teacher
 independence and checkpoint round trips. These do not substitute for a completed
 new-architecture GPU training result.
+
+
+## Verify that a downloaded video belongs to the intended experiment
+
+Folder names on your laptop do not establish video provenance. Check
+`manifest.json: source_run`. For the large D3G-shared Hook experiment discussed
+in this project, the expected run is `flow_eROaP0BH`; `flow_kike2JcZ` is the old
+compact experiment. The previous globally reused archive name allowed a
+successful download to return OLD results before a new render finished.
+
+To package an already completed correct render, without training or rendering:
+
+```bash
+python flow_matched/package_fixed_video.py /absolute/path/to/flow_eROaP0BH
+```
+
+The CPU-only command searches only this run's render directories, verifies the
+source run, 40k iteration, fixed-camera type and completed output files, then
+prints an archive path and Mac download command. If no completed matching render
+exists, it fails rather than falling back to another run. New render jobs use the
+same check automatically. Archive filenames and their top-level folder contain
+the run ID; the archive name also contains the unique render ID. Newly rendered
+video headers include run ID and architecture, and manifests record both model
+configs. Existing original videos, metadata, model weights and evaluation results
+are retained. Repackaging a valid existing render does not add labels to old frames.

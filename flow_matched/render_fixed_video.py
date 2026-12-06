@@ -4,7 +4,7 @@ import gc
 import math
 from pathlib import Path
 
-from common import dump, open_model
+from common import dump, open_model, read
 from predict import pose
 
 
@@ -67,6 +67,7 @@ def main():
         parser.error('Rendering requires a GPU allocation and the trained environment')
     args.output.mkdir(parents=True, exist_ok=False)
     chosen, times, signature = args.camera, None, None
+    configs = {method: read(args.run/method/'ode.json') for method in ('m3','m4')}
     with torch.no_grad():
         for method in ('m3', 'm4'):
             scene, cloud, deform, pipe, bg = open_model(args.checkout, args.run/'data', args.run/method, args.iteration)
@@ -106,11 +107,13 @@ def main():
             with Image.open(args.output/method/'rgb'/f'{index:05d}.png') as source:
                 image = source.convert('RGB')
             if annotate:
-                canvas = Image.new('RGB', (image.width, image.height+40), 'white')
-                canvas.paste(image, (0, 40))
+                canvas = Image.new('RGB', (image.width, image.height+56), 'white')
+                canvas.paste(image, (0, 56))
                 draw = ImageDraw.Draw(canvas)
                 draw.text((8, 4), f'{method.upper()} iteration {args.iteration} | fixed camera', fill='black', font=font)
-                draw.text((8, 22), f't={time:.3f}', fill='black', font=font)
+                architecture = configs[method].get('velocity_architecture','compact')
+                draw.text((8, 22), f'{args.run.name} | {architecture}', fill='black', font=font)
+                draw.text((8, 39), f't={time:.3f}', fill='black', font=font)
                 yield canvas
             else:
                 yield image
@@ -133,7 +136,7 @@ def main():
                      duration=round(1000*stride/args.fps), loop=0)
     dump(args.output/'manifest.json', {'source_run': str(args.run), 'iteration': args.iteration,
         'camera': chosen, 'frames': args.frames, 'fps': args.fps, 'times': times,
-        'methods': ['m3', 'm4'], 'type': 'fixed_camera_dense_time_render',
+        'methods': ['m3', 'm4'], 'model_configs': configs, 'type': 'fixed_camera_dense_time_render',
         'note': 'Only model time varies. No retraining, camera motion, image interpolation or invented GT. '
                 'Playback speed is illustrative; replay boundary is not model motion.'})
     print('Fixed-camera video:', args.output/'comparison.mp4', flush=True)
